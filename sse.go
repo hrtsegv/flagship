@@ -2,8 +2,13 @@ package flagship
 
 import (
 	"bufio"
+	"fmt"
 	"strings"
 )
+
+// Allow for JSON escaping of the environment and flag keys, which are each
+// supplied in a separate mutation request capped at 1 MiB.
+const maxSSEFrameBytes = 16 << 20
 
 // sseFrame is one parsed Server-Sent Events frame: its event type and
 // data. A comment-only frame (a heartbeat, or any line starting with ":")
@@ -23,9 +28,11 @@ type sseFrame struct {
 // lines terminated by a blank line.
 func readSSEFrame(r *bufio.Reader) (sseFrame, error) {
 	var frame sseFrame
-	var dataLines []string
+	var data strings.Builder
+	hasData := false
+	remaining := maxSSEFrameBytes
 	for {
-		line, err := r.ReadString('\n')
+		line, err := readSSELine(r, &remaining)
 		if err != nil {
 			return sseFrame{}, err
 		}
@@ -33,14 +40,39 @@ func readSSEFrame(r *bufio.Reader) (sseFrame, error) {
 
 		switch {
 		case line == "":
-			frame.data = strings.Join(dataLines, "\n")
+			frame.data = data.String()
 			return frame, nil
 		case strings.HasPrefix(line, ":"):
 			// Comment or heartbeat; ignore.
 		case strings.HasPrefix(line, "event:"):
 			frame.event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
 		case strings.HasPrefix(line, "data:"):
-			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+			if hasData {
+				data.WriteByte('\n')
+			}
+			data.WriteString(strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+			hasData = true
+		}
+	}
+}
+
+// ReadSlice keeps even a line with no delimiter bounded by the frame budget.
+func readSSELine(r *bufio.Reader, remaining *int) (string, error) {
+	var line strings.Builder
+	for {
+		part, err := r.ReadSlice('\n')
+		*remaining -= len(part)
+		if *remaining < 0 {
+			return "", fmt.Errorf("flagship: SSE frame exceeds %d bytes", maxSSEFrameBytes)
+		}
+		switch err {
+		case nil:
+			line.Write(part)
+			return line.String(), nil
+		case bufio.ErrBufferFull:
+			line.Write(part)
+		default:
+			return "", err
 		}
 	}
 }

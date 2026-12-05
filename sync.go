@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +21,18 @@ type SyncConfig struct {
 	BaseURL       string
 	EnvironmentID string
 
+	// SnapshotTimeout bounds each bootstrap and recovery fetch, including
+	// reading its body. Zero defaults to 10 seconds.
+	SnapshotTimeout time.Duration
+
+	// StreamConnectTimeout bounds the wait for stream response headers.
+	// Zero defaults to 10 seconds.
+	StreamConnectTimeout time.Duration
+
+	// StreamIdleTimeout bounds each wait for a complete SSE frame, including
+	// heartbeat comments. Zero defaults to 60 seconds.
+	StreamIdleTimeout time.Duration
+
 	// OnError, if set, is called with every transient error Sync recovers
 	// from (a failed connection, a dropped stream, a failed gap-recovery
 	// fetch) before it retries. It is never called for the final error
@@ -33,16 +44,6 @@ type SyncConfig struct {
 	// between reconnect attempts. They default to 500ms and 30s.
 	MinBackoff time.Duration
 	MaxBackoff time.Duration
-}
-
-func (cfg SyncConfig) validate() error {
-	if strings.TrimSpace(cfg.BaseURL) == "" {
-		return errors.New("flagship: SyncConfig.BaseURL is required")
-	}
-	if strings.TrimSpace(cfg.EnvironmentID) == "" {
-		return errors.New("flagship: SyncConfig.EnvironmentID is required")
-	}
-	return nil
 }
 
 // Sync is the SDK's side of the versioned push transport: it connects to
@@ -60,21 +61,36 @@ func (cfg SyncConfig) validate() error {
 //	    EnvironmentID: environmentID,
 //	})
 //
-// Sync owns no goroutines of its own beyond the one it's called from --
-// canceling ctx is what stops it, and Sync returns ctx.Err() when it
-// does. A dropped connection, a failed fetch, or any other transient
-// error is retried with jittered exponential backoff rather than ending
-// Sync; the one exception is ErrWrongEnvironment, which signals a caller
-// configuration mistake (client and stream pointed at different
-// environments) that retrying cannot fix.
+// Sync reads the stream in its caller's goroutine. Canceling ctx interrupts
+// HTTP operations, and Sync returns ctx.Err(). Sync retries transient failures
+// with jittered exponential backoff. It returns ErrWrongEnvironment when the
+// stream points at a different environment from the installed snapshot.
 func Sync(ctx context.Context, client *Client, cfg SyncConfig) error {
-	if err := cfg.validate(); err != nil {
+	if client == nil {
+		return errors.New("flagship: Sync requires a client")
+	}
+	environment, err := environmentURL(cfg.BaseURL, cfg.EnvironmentID)
+	if err != nil {
 		return err
 	}
+	configurationURL := environment.JoinPath("configuration").String()
+	streamURL := environment.JoinPath("stream").String()
 
-	httpClient := cfg.HTTPClient
-	if httpClient == nil {
-		httpClient = http.DefaultClient
+	if cfg.SnapshotTimeout < 0 || cfg.StreamConnectTimeout < 0 || cfg.StreamIdleTimeout < 0 {
+		return errors.New("flagship: Sync timeouts must be nonnegative")
+	}
+	if cfg.SnapshotTimeout == 0 {
+		cfg.SnapshotTimeout = defaultSnapshotTimeout
+	}
+	if cfg.StreamConnectTimeout == 0 {
+		cfg.StreamConnectTimeout = 10 * time.Second
+	}
+	if cfg.StreamIdleTimeout == 0 {
+		cfg.StreamIdleTimeout = time.Minute
+	}
+
+	if cfg.HTTPClient == nil {
+		cfg.HTTPClient = http.DefaultClient
 	}
 	minBackoff := cfg.MinBackoff
 	if minBackoff <= 0 {
@@ -92,7 +108,7 @@ func Sync(ctx context.Context, client *Client, cfg SyncConfig) error {
 		}
 
 		if client.snapshot.Load() == nil {
-			snapshot, err := FetchSnapshot(ctx, httpClient, cfg.BaseURL, cfg.EnvironmentID)
+			snapshot, err := fetchSnapshot(ctx, cfg.HTTPClient, configurationURL, cfg.SnapshotTimeout)
 			if err != nil {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -108,7 +124,7 @@ func Sync(ctx context.Context, client *Client, cfg SyncConfig) error {
 		}
 
 		connected := false
-		err := connectAndStream(ctx, client, httpClient, cfg, func() { connected = true })
+		err := connectAndStream(ctx, client, cfg, streamURL, configurationURL, func() { connected = true })
 		if connected {
 			attempt = 0
 		}
@@ -138,29 +154,37 @@ func notifySyncError(onError func(error), err error) {
 // accepted the connection, so the caller can reset its backoff -- a
 // stream that fails after being open for a while shouldn't be penalized
 // the same as one that never connects at all.
-func connectAndStream(ctx context.Context, client *Client, httpClient *http.Client, cfg SyncConfig, onConnected func()) error {
+func connectAndStream(ctx context.Context, client *Client, cfg SyncConfig, streamURL, configurationURL string, onConnected func()) error {
 	sinceVersion := 0
 	if current := client.snapshot.Load(); current != nil {
 		sinceVersion = current.version
 	}
 
-	endpoint, err := url.JoinPath(cfg.BaseURL, "api/v1/environments", cfg.EnvironmentID, "stream")
-	if err != nil {
-		return fmt.Errorf("flagship: building stream URL: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, streamURL, nil)
 	if err != nil {
 		return fmt.Errorf("flagship: building stream request: %w", err)
 	}
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Last-Event-ID", strconv.Itoa(sinceVersion))
 
-	resp, err := httpClient.Do(req)
+	// Cancel the stream request only while waiting for headers or a complete
+	// frame. Reuse the timer only after successfully stopping it.
+	timer := time.AfterFunc(cfg.StreamConnectTimeout, cancel)
+	resp, err := cfg.HTTPClient.Do(req)
+	if err == nil {
+		defer func() {
+			cancel()
+			_ = resp.Body.Close()
+		}()
+	}
+	if !timer.Stop() {
+		return fmt.Errorf("flagship: waiting for stream headers: %w", context.DeadlineExceeded)
+	}
 	if err != nil {
 		return fmt.Errorf("flagship: connecting to stream: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("flagship: connecting to stream: unexpected status %d", resp.StatusCode)
@@ -169,11 +193,18 @@ func connectAndStream(ctx context.Context, client *Client, httpClient *http.Clie
 
 	reader := bufio.NewReader(resp.Body)
 	for {
+		if err := streamCtx.Err(); err != nil {
+			return err
+		}
+		timer.Reset(cfg.StreamIdleTimeout)
 		frame, err := readSSEFrame(reader)
+		if !timer.Stop() {
+			return fmt.Errorf("flagship: waiting for an SSE frame: %w", context.DeadlineExceeded)
+		}
 		if err != nil {
 			return fmt.Errorf("flagship: reading stream: %w", err)
 		}
-		if (frame.event != "configuration.updated" && frame.event != "configuration.reset") || frame.data == "" {
+		if frame.event != "configuration.updated" && frame.event != "configuration.reset" {
 			continue // heartbeat, comment, or an event type this SDK doesn't know about
 		}
 
@@ -181,17 +212,17 @@ func connectAndStream(ctx context.Context, client *Client, httpClient *http.Clie
 		if err := json.Unmarshal([]byte(frame.data), &payload); err != nil {
 			return fmt.Errorf("flagship: decoding stream event: %w", err)
 		}
+		if strings.TrimSpace(payload.Environment) == "" {
+			return fmt.Errorf("flagship: stream event requires an environment: %w", ErrInvalidEvent)
+		}
 		if current := client.snapshot.Load(); current != nil && current.environment != payload.Environment {
 			return ErrWrongEnvironment
 		}
 		if frame.event == "configuration.updated" {
-			_, err := client.ApplyEvent(ConfigEvent{
-				Environment: payload.Environment,
-				Version:     payload.Version,
-				Type:        ConfigEventType(payload.Type),
-				FlagKey:     payload.FlagKey,
-				Enabled:     payload.Enabled,
-			})
+			event, err := payload.mutation()
+			if err == nil {
+				_, err = client.ApplyEvent(event)
+			}
 			if err == nil {
 				continue
 			}
@@ -199,7 +230,7 @@ func connectAndStream(ctx context.Context, client *Client, httpClient *http.Clie
 				return err // includes ErrWrongEnvironment
 			}
 		}
-		recovered, err := FetchSnapshot(ctx, httpClient, cfg.BaseURL, cfg.EnvironmentID)
+		recovered, err := fetchSnapshot(streamCtx, cfg.HTTPClient, configurationURL, cfg.SnapshotTimeout)
 		if err != nil {
 			return fmt.Errorf("flagship: recovering configuration: %w", err)
 		}
@@ -218,8 +249,25 @@ func connectAndStream(ctx context.Context, client *Client, httpClient *http.Clie
 // the SDK understands it, independent of the control plane's implementation.
 type configEventPayload struct {
 	Environment string `json:"environment"`
-	Version     int    `json:"version"`
+	Version     *int   `json:"version"`
 	Type        string `json:"type"`
 	FlagKey     string `json:"flag_key"`
-	Enabled     bool   `json:"enabled"`
+	Enabled     *bool  `json:"enabled"`
+}
+
+func (p configEventPayload) mutation() (ConfigEvent, error) {
+	eventType := ConfigEventType(p.Type)
+	if p.Version == nil || *p.Version <= 0 || (eventType != EventFlagDeleted && p.Enabled == nil) {
+		return ConfigEvent{}, ErrInvalidEvent
+	}
+	event := ConfigEvent{
+		Environment: p.Environment,
+		Version:     *p.Version,
+		Type:        eventType,
+		FlagKey:     p.FlagKey,
+	}
+	if p.Enabled != nil {
+		event.Enabled = *p.Enabled
+	}
+	return event, nil
 }

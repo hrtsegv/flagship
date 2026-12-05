@@ -118,6 +118,8 @@ evaluation, plus the client-side half of the versioned sync protocol:
   immediate snapshot fetch on the same connection. A slow subscriber whose
   buffer fills is disconnected so it reconnects and catches up, even when
   there are no further flag changes.
+- Sync retries timed-out snapshot requests, stream connections, and stalled
+  streams while local reads continue using the last valid snapshot.
 
 **Still to build:** operational hardening, observability, authentication and
 authorization, targeting rules, percentage rollouts, audit history and rollback,
@@ -192,6 +194,14 @@ go flagship.Sync(ctx, client, flagship.SyncConfig{
 // client.Bool("new-checkout", false) now reflects live changes to the
 // flag, made through the API above, with no restart and no polling.
 ```
+
+`SyncConfig.SnapshotTimeout` and `StreamConnectTimeout` each default to
+10 seconds. The first covers the full snapshot fetch, including its body.
+The second covers the wait for SSE response headers. `StreamIdleTimeout`
+defaults to 60 seconds per complete SSE frame, including server heartbeats,
+which arrive every 20 seconds. Snapshot bodies are capped at 32 MiB and
+individual SSE frames at 16 MiB. The standalone `FetchSnapshot` uses the
+same size cap and a 10-second deadline.
 
 [`example/`](example/) is a small, runnable version of exactly this: it
 connects, prints a flag's value, and keeps printing it live as you flip it
@@ -346,7 +356,7 @@ Completion checklist, roughly in order:
 - [x] Server operational hardening: configurable listen address, graceful
   shutdown, and HTTP timeouts compatible with long-lived SSE connections
 - [x] SDK state validation and bounded, strict JSON mutation requests
-- [ ] SDK transport hardening: bounded bootstrap/recovery requests, stalled
+- [x] SDK transport hardening: bounded bootstrap/recovery requests, stalled
   stream detection, and validation/size limits for SSE payloads
 - [ ] Observability: request/error and synchronization metrics, structured
   request logs, and operator guidance (lifecycle logs and health/readiness

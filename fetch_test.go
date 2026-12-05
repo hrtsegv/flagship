@@ -3,8 +3,10 @@ package flagship_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	flagship "github.com/hrtsegv/flagship"
@@ -103,6 +105,23 @@ func TestFetchSnapshot_InvalidJSON(t *testing.T) {
 	_, err := flagship.FetchSnapshot(context.Background(), nil, server.URL, "env-1")
 	if err == nil {
 		t.Fatal("FetchSnapshot() error = nil, want an error for a malformed body")
+	}
+}
+
+func TestFetchSnapshot_RejectsOversizedBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, `{"environment":"production","version":1,"flags":[]}`)
+		spaces := []byte(strings.Repeat(" ", 32<<10))
+		for range 1024 {
+			if _, err := w.Write(spaces); err != nil {
+				break
+			}
+		}
+	}))
+	defer server.Close()
+	snapshot, err := flagship.FetchSnapshot(context.Background(), server.Client(), server.URL, "e1")
+	if snapshot != nil || err == nil || !strings.Contains(err.Error(), "configuration exceeds") {
+		t.Fatalf("FetchSnapshot() = (%v, %v), want nil snapshot and size-limit error", snapshot, err)
 	}
 }
 

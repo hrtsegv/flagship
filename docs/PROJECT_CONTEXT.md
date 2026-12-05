@@ -57,8 +57,16 @@ A forward version gap triggers a full fetch on the same connection; subsequent
 stale events are ignored until sequential application resumes. Dropped
 connections retry with full-jitter exponential backoff, defaulting to a 500 ms
 initial ceiling and 30 s maximum. `Sync` blocks in its caller's goroutine and
-returns on context cancellation or `ErrWrongEnvironment`; `OnError` reports
-transient failures before retry.
+returns on context cancellation, invalid startup configuration, or
+`ErrWrongEnvironment`. `OnError` reports transient failures before retry.
+
+Each snapshot fetch and SSE header wait defaults to 10 seconds. A stream
+gets 60 seconds per complete frame, including comment heartbeats. `SyncConfig`
+can override all three durations. The SDK cancels a stalled request and
+retries while retaining the installed snapshot. Recovery fetches have their
+own deadline while the stream is between frame reads. A custom HTTP transport
+must honor request context cancellation. Snapshots have a 32 MiB body cap;
+SSE frames have a 16 MiB cap, including line delimiters and ignored fields.
 
 An unreplayable subscription sends `configuration.reset` with the environment
 key. `Sync` immediately fetches a snapshot and continues on the same stream.
@@ -189,8 +197,12 @@ Important protocol details:
 
   The SDK fetches the authoritative configuration immediately, checks its
   environment against the frame, and continues on the same connection.
-- The server sends comment heartbeats every 20 seconds. The SDK ignores
-  comments and SSE event names other than `configuration.updated`.
+- The server sends comment heartbeats every 20 seconds. The SDK treats
+  complete heartbeat frames as stream activity. The two configuration event
+  names are `configuration.updated` and `configuration.reset`. Both require
+  an environment key. Mutations require a positive version, and create/update
+  events require an explicit boolean. Invalid mutations with a known
+  environment use the same snapshot recovery path as version gaps.
 
 ## Test navigation
 
@@ -200,6 +212,7 @@ Important protocol details:
 | Sequential/stale/gap/wrong-environment/delete events | Root `event_test.go` |
 | Fetch errors and recovery against the actual HTTP API | Root `fetch_test.go` |
 | SSE parser and jitter/backoff | Root `sse_test.go`, `backoff_test.go` |
+| Stalled requests/streams, heartbeat activity, payload limits | Root `sync_test.go`, `sse_test.go`, `fetch_test.go` |
 | Bootstrap, cancellation, live updates, reconnects, same-connection recovery | Root `sync_test.go` |
 | Entity rules and service validation/parent checks | `internal/domain/*_test.go`, `internal/app/*_test.go` |
 | Routes, JSON errors, CRUD, snapshots, replay/live streaming | `internal/httpapi/server_test.go` |

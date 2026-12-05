@@ -89,3 +89,28 @@ func TestReadSSEFrame_EOFBeforeBlankLineIsAnError(t *testing.T) {
 		t.Fatalf("readSSEFrame() error = %v, want io.EOF for a stream that ends mid-frame", err)
 	}
 }
+
+func TestReadSSEFrame_BoundsEntireFrame(t *testing.T) {
+	const line = ": comment filler\n"
+	prefix := strings.Repeat(line, maxSSEFrameBytes/len(line)-1)
+	lastLine := ":" + strings.Repeat("x", maxSSEFrameBytes-len(prefix)-3)
+	for _, tc := range []struct {
+		name, input string
+		oversized   bool
+	}{
+		{"exact limit", prefix + lastLine + "\n\n", false},
+		{"across multiple lines", prefix + lastLine + "x\n\n", true},
+		{"unterminated line", strings.Repeat("x", maxSSEFrameBytes+1), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := readSSEFrame(bufio.NewReader(strings.NewReader(tc.input)))
+			if tc.oversized {
+				if err == nil || !strings.Contains(err.Error(), "SSE frame exceeds") {
+					t.Fatalf("readSSEFrame() = %v, want size-limit error", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

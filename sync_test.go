@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -74,6 +75,178 @@ func TestSync_ReturnsErrorForInvalidConfig(t *testing.T) {
 	err := flagship.Sync(context.Background(), flagship.NewClient(nil), flagship.SyncConfig{})
 	if err == nil {
 		t.Fatal("Sync() error = nil, want an error for a config with no BaseURL/EnvironmentID")
+	}
+}
+
+func TestSync_RejectsInvalidSettingsBeforeRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("Sync made a request with invalid settings")
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+
+	for _, tc := range []struct {
+		name   string
+		client *flagship.Client
+		cfg    flagship.SyncConfig
+	}{
+		{"nil client", nil, flagship.SyncConfig{BaseURL: server.URL, EnvironmentID: "e1"}},
+		{"relative URL", flagship.NewClient(nil), flagship.SyncConfig{BaseURL: "/api", EnvironmentID: "e1"}},
+		{"invalid ID", flagship.NewClient(nil), flagship.SyncConfig{BaseURL: server.URL, EnvironmentID: ".."}},
+		{"negative timeout", flagship.NewClient(nil), flagship.SyncConfig{BaseURL: server.URL, EnvironmentID: "e1", StreamIdleTimeout: -time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			err := flagship.Sync(ctx, tc.client, tc.cfg)
+			if err == nil || errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Sync() = %v, want a configuration error", err)
+			}
+		})
+	}
+}
+
+func TestSync_RetriesStalledHTTPOperations(t *testing.T) {
+	const snapshot = `{"environment":"production","version":1,"flags":[{"key":"a","enabled":false}]}`
+	const update = "event: configuration.updated\ndata: " +
+		`{"environment":"production","version":2,"type":"flag_updated","flag_key":"a","enabled":true}` + "\n\n"
+
+	for _, tc := range []struct {
+		stage, wantError string
+	}{
+		{"bootstrap", "bootstrap snapshot"},
+		{"recovery", "recovering configuration"},
+		{"headers", "waiting for stream headers"},
+		{"frame", "waiting for an SSE frame"},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			var fetches, streams atomic.Int32
+			stalledRequestDone := make(chan struct{})
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/v1/environments/e1/configuration", func(w http.ResponseWriter, r *http.Request) {
+				if fetches.Add(1) == 1 && (tc.stage == "bootstrap" || tc.stage == "recovery") {
+					if tc.stage == "recovery" {
+						// Stall after the headers and the beginning of the body.
+						_, _ = fmt.Fprint(w, `{"version":2,`)
+						w.(http.Flusher).Flush()
+					}
+					<-r.Context().Done()
+					close(stalledRequestDone)
+					return
+				}
+				_, _ = fmt.Fprint(w, snapshot)
+			})
+			mux.HandleFunc("GET /api/v1/environments/e1/stream", func(w http.ResponseWriter, r *http.Request) {
+				if got := r.Header.Get("Last-Event-ID"); got != "1" {
+					t.Errorf("Last-Event-ID = %q, want 1", got)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				if streams.Add(1) == 1 && tc.stage != "bootstrap" {
+					switch tc.stage {
+					case "recovery":
+						_, _ = fmt.Fprint(w, "event: configuration.reset\ndata: {\"environment\":\"production\"}\n\n")
+						w.(http.Flusher).Flush()
+						<-r.Context().Done()
+						return
+					case "frame":
+						_, _ = fmt.Fprint(w, ": incomplete heartbeat")
+						w.(http.Flusher).Flush()
+					}
+					<-r.Context().Done()
+					close(stalledRequestDone)
+					return
+				}
+				_, _ = fmt.Fprint(w, update)
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			})
+			server := httptest.NewServer(mux)
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+
+			var initial *flagship.Snapshot
+			if tc.stage != "bootstrap" {
+				initial = flagship.NewSnapshot("production", 1, []flagship.Flag{{Key: "a", Enabled: false}})
+			}
+			client := flagship.NewClient(initial)
+			reported := make(chan error, 1)
+			done := make(chan error, 1)
+			go func() {
+				done <- flagship.Sync(ctx, client, flagship.SyncConfig{
+					BaseURL: server.URL, EnvironmentID: "e1",
+					SnapshotTimeout: 250 * time.Millisecond, StreamConnectTimeout: 250 * time.Millisecond, StreamIdleTimeout: 250 * time.Millisecond,
+					MinBackoff: time.Millisecond, MaxBackoff: time.Millisecond,
+					OnError: func(err error) {
+						select {
+						case reported <- err:
+						default:
+						}
+					},
+				})
+			}()
+
+			select {
+			case err := <-reported:
+				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("OnError = %v, want deadline exceeded for %s", err, tc.wantError)
+				}
+			case <-ctx.Done():
+				t.Fatal("Sync did not report the stalled request")
+			}
+			select {
+			case <-stalledRequestDone:
+			case <-ctx.Done():
+				t.Fatal("stalled HTTP request was not canceled")
+			}
+			waitForBool(t, client, "a", false, true)
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("Sync() = %v, want context.Canceled", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("Sync did not stop after cancellation")
+			}
+		})
+	}
+}
+
+func TestSync_HeartbeatsKeepStreamOpen(t *testing.T) {
+	var connections atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connections.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for range 15 {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-ticker.C:
+				_, _ = fmt.Fprint(w, ": heartbeat\n\n")
+				flusher.Flush()
+			}
+		}
+		_, _ = fmt.Fprint(w, "event: configuration.updated\ndata: {\"environment\":\"production\",\"version\":2,\"type\":\"flag_updated\",\"flag_key\":\"a\",\"enabled\":true}\n\n")
+		flusher.Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := flagship.NewClient(flagship.NewSnapshot("production", 1, nil))
+	go func() {
+		_ = flagship.Sync(ctx, client, flagship.SyncConfig{
+			BaseURL: server.URL, EnvironmentID: "e1", StreamIdleTimeout: 200 * time.Millisecond,
+		})
+	}()
+	waitForBool(t, client, "a", false, true)
+	if n := connections.Load(); n != 1 {
+		t.Fatalf("stream connections = %d, want 1", n)
 	}
 }
 
@@ -406,12 +579,26 @@ func TestSync_RecoversFromGapWithoutReconnecting(t *testing.T) {
 }
 
 func TestSync_InvalidMutationRecoversSnapshotOnSameStream(t *testing.T) {
+	for _, payload := range []string{
+		`{"environment":"production","version":2,"type":"unknown","flag_key":"a","enabled":false}`,
+		`{"environment":"production","type":"flag_updated","flag_key":"a","enabled":false}`,
+		`{"environment":"production","version":2,"type":"flag_updated","flag_key":"a"}`,
+		`{"environment":"production","version":2,"type":"flag_updated","flag_key":"a","enabled":null}`,
+	} {
+		t.Run(payload, func(t *testing.T) {
+			testSyncRecoversInvalidMutation(t, payload)
+		})
+	}
+}
+
+func testSyncRecoversInvalidMutation(t *testing.T, payload string) {
+	t.Helper()
 	var connections, fetches atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/environments/e1/stream", func(w http.ResponseWriter, r *http.Request) {
 		connections.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = fmt.Fprint(w, "event: configuration.updated\ndata: {\"environment\":\"production\",\"version\":2,\"type\":\"unknown\",\"flag_key\":\"a\",\"enabled\":false}\n\n")
+		_, _ = fmt.Fprintf(w, "event: configuration.updated\ndata: %s\n\n", payload)
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	})

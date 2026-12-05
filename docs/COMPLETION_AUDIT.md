@@ -1,7 +1,7 @@
 # Single-instance completion audit
 
-Reviewed on 2026-10-14 against the code and tests. This is an implementation
-assessment, not a claim that Flagship is ready for release. The
+First reviewed on 2026-10-14 against the code and tests. The SDK transport
+entry reflects the subsequent hardening work. The
 [README](../README.md#roadmap) owns milestone order and project scope.
 The supported deployment is one active Go server with PostgreSQL.
 
@@ -14,6 +14,7 @@ The supported deployment is one active Go server with PostgreSQL.
 | Local evaluation | Boolean reads use immutable snapshots behind an atomic pointer and preserve caller fallbacks. Normal evaluation does no network I/O. |
 | Replay and recovery | Replay/live handoff is atomic. Expired history emits a reset; overflow disconnects only the slow subscriber. Regression tests prove recovery without another mutation. |
 | SDK state integrity | Cross-environment replacement is rejected. Invalid next-version mutation types/keys cannot advance state. Incomplete or malformed snapshots are rejected. |
+| SDK transport resilience | Snapshot requests, stream headers, and frame reads have deadlines. Wire payloads are bounded, invalid mutations cannot advance state, and stalled requests recover via retry. |
 | HTTP input handling | All mutation handlers reject unknown fields, extra JSON, null bodies, and bodies over 1 MiB before changing state. Empty flag patches remain valid. |
 | Runtime operation | Configurable listening, bounded HTTP I/O, renewable SSE write deadlines, signal-driven shutdown, lifecycle logs, and liveness/readiness checks are implemented. |
 
@@ -26,29 +27,14 @@ readiness failure/recovery during a real database pause.
 
 ## Remaining implementation gaps
 
-### SDK transport resilience
-
-- `Sync` uses the caller's HTTP client or `http.DefaultClient`; bootstrap,
-  snapshot recovery, and response-header waits have no SDK-owned timeout.
-  A silent connection can hold synchronization indefinitely.
-- SSE heartbeats are ignored, with no client inactivity watchdog. Frame and
-  configuration response sizes are unbounded. Mutation payload decoding does
-  not yet distinguish all missing fields from zero values.
-- Validate nil clients and invalid URLs/configuration before starting work.
-  Define behavior for persistent authorization/not-found responses when
-  credentials are introduced.
-
-Acceptance: blackholed bootstrap, recovery, and streams retry within documented
-deadlines while local reads retain the last valid state; cancellation leaves no
-background readers; malformed/oversized input never advances a version.
-
 ### Authentication and authorization
 
 There is no credential model, authenticated request identity, route access
 control, credential rotation/revocation, or built-in SDK credential option.
 Implement authenticated administration and environment-scoped read access to
 configuration/streams. Keep credential storage and verification separate from
-flag evaluation.
+flag evaluation. Define SDK behavior for persistent authorization and
+not-found responses.
 
 Acceptance: anonymous and wrongly scoped requests fail; SDK readers cannot
 mutate flags or enumerate other environments; revoked credentials stop working;
