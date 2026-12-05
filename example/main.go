@@ -6,9 +6,9 @@
 //
 // End to end, across three terminals:
 //
-//	Terminal 1: DATABASE_URL=postgres://... go run ./cmd/flagship
-//	Terminal 2: curl ... create a project, environment, and flag
-//	Terminal 3: go run ./example -environment=<environmentID>
+//	Terminal 1: Start Flagship with DATABASE_URL and FLAGSHIP_ADMIN_TOKEN.
+//	Terminal 2: Use the authenticated API to create a project, environment, flag, and SDK token.
+//	Terminal 3: Run go run ./example -environment=<environmentID> with FLAGSHIP_SDK_TOKEN set.
 //	Terminal 2: curl -X PATCH .../flags/{id} -d '{"enabled":true}'
 //	Terminal 3 (no restart): the printed value flips to true
 package main
@@ -34,6 +34,10 @@ func main() {
 	if *environmentID == "" {
 		log.Fatal("missing required -environment flag")
 	}
+	token := os.Getenv("FLAGSHIP_SDK_TOKEN")
+	if token == "" {
+		log.Fatal("missing FLAGSHIP_SDK_TOKEN")
+	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
@@ -44,6 +48,7 @@ func main() {
 		err := flagship.Sync(ctx, client, flagship.SyncConfig{
 			BaseURL:       *server,
 			EnvironmentID: *environmentID,
+			Token:         token,
 			OnError: func(err error) {
 				log.Printf("sync: %v (retrying)", err)
 			},

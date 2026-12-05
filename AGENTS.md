@@ -69,8 +69,8 @@ and entity rules in `domain`. SDK production code stays independent of
 Run commands from the repository root:
 
 ```bash
-go run ./cmd/flagship            # requires DATABASE_URL; HTTP_ADDR defaults to :8080
-go run ./example -environment=<environmentID>
+go run ./cmd/flagship            # requires DATABASE_URL and FLAGSHIP_ADMIN_TOKEN
+go run ./example -environment=<environmentID>  # requires FLAGSHIP_SDK_TOKEN
 go test ./...
 go test -race ./...             # requires cgo
 go vet ./...
@@ -84,7 +84,7 @@ starting a local database.
 
 PostgreSQL tests skip unless `FLAGSHIP_TEST_DATABASE_URL` is set. Use a
 dedicated disposable test database: `internal/postgres/testutil_test.go`
-truncates `projects`, `environments`, `flags`, and `config_events` before each
+truncates `projects`, `environments`, `flags`, `config_events`, and `sdk_tokens` before each
 test. Do not parallelize tests sharing that database. CI uses PostgreSQL 16
 and runs build, normal tests, and race tests, plus formatting/vet/lint checks.
 

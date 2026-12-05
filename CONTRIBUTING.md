@@ -33,6 +33,7 @@ for the completion criteria and [Roadmap](README.md#roadmap) for remaining work.
 
 ```bash
 export DATABASE_URL=postgres://postgres:flagship@localhost:5432/flagship?sslmode=disable
+export FLAGSHIP_ADMIN_TOKEN="$(openssl rand -hex 32)"
 go run ./cmd/flagship
 ```
 

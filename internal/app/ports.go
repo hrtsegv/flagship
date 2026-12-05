@@ -6,9 +6,18 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 
 	"github.com/hrtsegv/flagship/internal/domain"
 )
+
+// SDKTokenRepository persists credential metadata and one-way token digests.
+type SDKTokenRepository interface {
+	CreateSDKToken(ctx context.Context, token domain.SDKToken, digest [sha256.Size]byte) error
+	ListSDKTokens(ctx context.Context, environmentID string) ([]domain.SDKToken, error)
+	LookupSDKToken(ctx context.Context, digest [sha256.Size]byte) (domain.SDKToken, error)
+	RevokeSDKToken(ctx context.Context, environmentID, tokenID string) error
+}
 
 // ProjectRepository persists and retrieves projects.
 type ProjectRepository interface {

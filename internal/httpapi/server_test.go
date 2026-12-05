@@ -15,6 +15,21 @@ import (
 	"github.com/hrtsegv/flagship/internal/memory"
 )
 
+const testAdminToken = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+func testAuth(envs app.EnvironmentRepository) *app.AuthService {
+	auth, err := app.NewAuthService(testAdminToken, memory.NewSDKTokenRepository(), envs)
+	if err != nil {
+		panic(err)
+	}
+	return auth
+}
+
+func adminRequest(req *http.Request) *http.Request {
+	req.Header.Set("Authorization", "Bearer "+testAdminToken)
+	return req
+}
+
 func newTestServer() http.Handler {
 	projectRepo := memory.NewProjectRepository()
 	environmentRepo := memory.NewEnvironmentRepository()
@@ -24,7 +39,7 @@ func newTestServer() http.Handler {
 	environmentSvc := app.NewEnvironmentService(environmentRepo, projectRepo)
 	flagSvc := app.NewFlagService(flagRepo, environmentRepo)
 
-	return NewServer(projectSvc, environmentSvc, flagSvc, ServerOptions{})
+	return NewServer(projectSvc, environmentSvc, flagSvc, ServerOptions{Auth: testAuth(environmentRepo)})
 }
 
 func doRequest(t *testing.T, h http.Handler, method, path string, body any) *httptest.ResponseRecorder {
@@ -44,7 +59,7 @@ func doRequest(t *testing.T, h http.Handler, method, path string, body any) *htt
 	req := httptest.NewRequest(method, path, reader)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	h.ServeHTTP(rec, adminRequest(req))
 	return rec
 }
 
@@ -143,7 +158,7 @@ func TestProjects_Create_InvalidJSONReturns400(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects", bytes.NewReader([]byte("{not json")))
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	h.ServeHTTP(rec, adminRequest(req))
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", rec.Code)
@@ -453,7 +468,7 @@ func TestStream_InvalidLastEventIDReturns400BeforeEnvironmentCheck(t *testing.T)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/environments/missing/stream", nil)
 	req.Header.Set("Last-Event-ID", "not-a-number")
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	h.ServeHTTP(rec, adminRequest(req))
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400 (before the 404 an unknown environment would otherwise cause), body = %s", rec.Code, rec.Body.String())
@@ -466,7 +481,7 @@ func TestStream_NegativeLastEventIDReturns400(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/environments/missing/stream", nil)
 	req.Header.Set("Last-Event-ID", "-1")
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	h.ServeHTTP(rec, adminRequest(req))
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400, body = %s", rec.Code, rec.Body.String())
@@ -499,7 +514,7 @@ func TestStream_ReplaysThenDeliversLiveWithoutDuplicating(t *testing.T) {
 	}
 	req.Header.Set("Last-Event-ID", "1")
 
-	resp, err := server.Client().Do(req)
+	resp, err := server.Client().Do(adminRequest(req))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,7 +567,7 @@ func TestStream_NotReplayableStillDeliversLiveEvents(t *testing.T) {
 
 	client := server.Client()
 	client.Timeout = 2 * time.Second
-	resp, err := client.Do(req)
+	resp, err := client.Do(adminRequest(req))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -591,7 +606,7 @@ func TestStream_ExtendsServerWriteDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("Last-Event-ID", "1")
-	resp, err := client.Do(req)
+	resp, err := client.Do(adminRequest(req))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -630,7 +645,7 @@ func TestMutationRequests_RejectInvalidJSONWithoutChangingState(t *testing.T) {
 				{http.MethodPatch, "/api/v1/flags/" + flag.ID},
 			} {
 				rec := httptest.NewRecorder()
-				h.ServeHTTP(rec, httptest.NewRequest(route.method, route.path, strings.NewReader(tc.body)))
+				h.ServeHTTP(rec, adminRequest(httptest.NewRequest(route.method, route.path, strings.NewReader(tc.body))))
 				if rec.Code != tc.status {
 					t.Fatalf("%s %s = %d %s, want %d", route.method, route.path, rec.Code, rec.Body.String(), tc.status)
 				}

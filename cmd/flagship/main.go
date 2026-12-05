@@ -21,6 +21,7 @@ import (
 
 type config struct {
 	databaseURL     string
+	adminToken      string
 	httpAddr        string
 	shutdownTimeout time.Duration
 }
@@ -28,11 +29,15 @@ type config struct {
 func configFromEnv() (config, error) {
 	cfg := config{
 		databaseURL:     os.Getenv("DATABASE_URL"),
+		adminToken:      os.Getenv("FLAGSHIP_ADMIN_TOKEN"),
 		httpAddr:        os.Getenv("HTTP_ADDR"),
 		shutdownTimeout: 10 * time.Second,
 	}
 	if cfg.databaseURL == "" {
 		return config{}, errors.New("DATABASE_URL is required")
+	}
+	if err := app.ValidateAdminToken(cfg.adminToken); err != nil {
+		return config{}, err
 	}
 	if cfg.httpAddr == "" {
 		cfg.httpAddr = ":8080"
@@ -79,8 +84,13 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	projectSvc := app.NewProjectService(projectRepo)
 	environmentSvc := app.NewEnvironmentService(environmentRepo, projectRepo)
 	flagSvc := app.NewFlagService(flagRepo, environmentRepo)
+	auth, err := app.NewAuthService(cfg.adminToken, postgres.NewSDKTokenRepository(pool), environmentRepo)
+	if err != nil {
+		return err
+	}
 
 	handler := httpapi.NewServer(projectSvc, environmentSvc, flagSvc, httpapi.ServerOptions{
+		Auth:                auth,
 		CheckReady:          pool.Ping,
 		Logger:              logger,
 		SubscriberOverflows: flagRepo.SubscriberOverflows,

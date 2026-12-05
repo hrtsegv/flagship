@@ -21,6 +21,10 @@ type SyncConfig struct {
 	BaseURL       string
 	EnvironmentID string
 
+	// Token is the environment-scoped bearer credential for both snapshot
+	// requests and the stream. Setting it disables redirect following.
+	Token string
+
 	// SnapshotTimeout bounds each bootstrap and recovery fetch, including
 	// reading its body. Zero defaults to 10 seconds.
 	SnapshotTimeout time.Duration
@@ -64,7 +68,8 @@ type SyncConfig struct {
 // Sync reads the stream in its caller's goroutine. Canceling ctx interrupts
 // HTTP operations, and Sync returns ctx.Err(). Sync retries transient failures
 // with jittered exponential backoff. It returns ErrWrongEnvironment when the
-// stream points at a different environment from the installed snapshot.
+// stream points at a different environment from the installed snapshot. An
+// HTTP 401, 403, 404, or redirect response ends Sync with an HTTPStatusError.
 func Sync(ctx context.Context, client *Client, cfg SyncConfig) error {
 	if client == nil {
 		return errors.New("flagship: Sync requires a client")
@@ -89,8 +94,9 @@ func Sync(ctx context.Context, client *Client, cfg SyncConfig) error {
 		cfg.StreamIdleTimeout = time.Minute
 	}
 
-	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = http.DefaultClient
+	cfg.HTTPClient, err = syncHTTPClient(cfg.HTTPClient, cfg.Token)
+	if err != nil {
+		return err
 	}
 	minBackoff := cfg.MinBackoff
 	if minBackoff <= 0 {
@@ -108,12 +114,16 @@ func Sync(ctx context.Context, client *Client, cfg SyncConfig) error {
 		}
 
 		if client.snapshot.Load() == nil {
-			snapshot, err := fetchSnapshot(ctx, cfg.HTTPClient, configurationURL, cfg.SnapshotTimeout)
+			snapshot, err := fetchSnapshot(ctx, cfg.HTTPClient, configurationURL, cfg.Token, cfg.SnapshotTimeout)
 			if err != nil {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				notifySyncError(cfg.OnError, fmt.Errorf("flagship: bootstrap snapshot: %w", err))
+				err = fmt.Errorf("flagship: bootstrap snapshot: %w", err)
+				if terminalSyncError(err) {
+					return err
+				}
+				notifySyncError(cfg.OnError, err)
 				if !waitBackoff(ctx, backoffDuration(attempt, minBackoff, maxBackoff)) {
 					return ctx.Err()
 				}
@@ -128,10 +138,10 @@ func Sync(ctx context.Context, client *Client, cfg SyncConfig) error {
 		if connected {
 			attempt = 0
 		}
-		if errors.Is(err, ErrWrongEnvironment) {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := ctx.Err(); err != nil {
+		if terminalSyncError(err) {
 			return err
 		}
 		notifySyncError(cfg.OnError, err)
@@ -168,6 +178,9 @@ func connectAndStream(ctx context.Context, client *Client, cfg SyncConfig, strea
 	}
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Last-Event-ID", strconv.Itoa(sinceVersion))
+	if cfg.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.Token)
+	}
 
 	// Cancel the stream request only while waiting for headers or a complete
 	// frame. Reuse the timer only after successfully stopping it.
@@ -187,7 +200,7 @@ func connectAndStream(ctx context.Context, client *Client, cfg SyncConfig, strea
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("flagship: connecting to stream: unexpected status %d", resp.StatusCode)
+		return fmt.Errorf("flagship: connecting to stream: %w", &HTTPStatusError{StatusCode: resp.StatusCode})
 	}
 	onConnected()
 
@@ -230,7 +243,7 @@ func connectAndStream(ctx context.Context, client *Client, cfg SyncConfig, strea
 				return err // includes ErrWrongEnvironment
 			}
 		}
-		recovered, err := fetchSnapshot(streamCtx, cfg.HTTPClient, configurationURL, cfg.SnapshotTimeout)
+		recovered, err := fetchSnapshot(streamCtx, cfg.HTTPClient, configurationURL, cfg.Token, cfg.SnapshotTimeout)
 		if err != nil {
 			return fmt.Errorf("flagship: recovering configuration: %w", err)
 		}

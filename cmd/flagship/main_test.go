@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,29 +16,33 @@ import (
 )
 
 func TestConfigFromEnv(t *testing.T) {
+	admin := strings.Repeat("a", 64)
 	for _, tc := range []struct {
-		name, databaseURL, address, timeout string
-		wantAddress                         string
-		wantTimeout                         time.Duration
-		wantError                           bool
+		name, databaseURL, address, timeout, adminToken string
+		wantAddress                                     string
+		wantTimeout                                     time.Duration
+		wantError                                       bool
 	}{
-		{name: "defaults", databaseURL: "postgres://test", wantAddress: ":8080", wantTimeout: 10 * time.Second},
-		{name: "overrides", databaseURL: "postgres://test", address: "127.0.0.1:9000", timeout: "3s", wantAddress: "127.0.0.1:9000", wantTimeout: 3 * time.Second},
+		{name: "defaults", databaseURL: "postgres://test", adminToken: admin, wantAddress: ":8080", wantTimeout: 10 * time.Second},
+		{name: "overrides", databaseURL: "postgres://test", adminToken: admin, address: "127.0.0.1:9000", timeout: "3s", wantAddress: "127.0.0.1:9000", wantTimeout: 3 * time.Second},
 		{name: "missing database", wantError: true},
-		{name: "invalid timeout", databaseURL: "postgres://test", timeout: "bad", wantError: true},
-		{name: "zero timeout", databaseURL: "postgres://test", timeout: "0s", wantError: true},
-		{name: "negative timeout", databaseURL: "postgres://test", timeout: "-1s", wantError: true},
+		{name: "missing admin token", databaseURL: "postgres://test", wantError: true},
+		{name: "invalid admin token", databaseURL: "postgres://test", adminToken: "bad", wantError: true},
+		{name: "invalid timeout", databaseURL: "postgres://test", adminToken: admin, timeout: "bad", wantError: true},
+		{name: "zero timeout", databaseURL: "postgres://test", adminToken: admin, timeout: "0s", wantError: true},
+		{name: "negative timeout", databaseURL: "postgres://test", adminToken: admin, timeout: "-1s", wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("DATABASE_URL", tc.databaseURL)
+			t.Setenv("FLAGSHIP_ADMIN_TOKEN", tc.adminToken)
 			t.Setenv("HTTP_ADDR", tc.address)
 			t.Setenv("SHUTDOWN_TIMEOUT", tc.timeout)
 			cfg, err := configFromEnv()
 			if (err != nil) != tc.wantError {
 				t.Fatalf("config error = %v, wantError = %v", err, tc.wantError)
 			}
-			if err == nil && (cfg.databaseURL != tc.databaseURL || cfg.httpAddr != tc.wantAddress || cfg.shutdownTimeout != tc.wantTimeout) {
-				t.Fatalf("unexpected configuration: %+v", cfg)
+			if err == nil && (cfg.databaseURL != tc.databaseURL || cfg.adminToken != tc.adminToken || cfg.httpAddr != tc.wantAddress || cfg.shutdownTimeout != tc.wantTimeout) {
+				t.Fatal("unexpected configuration")
 			}
 		})
 	}
@@ -50,6 +55,11 @@ func TestServe_ShutdownClosesActiveSSEStream(t *testing.T) {
 	projects := app.NewProjectService(projectRepo)
 	environments := app.NewEnvironmentService(envRepo, projectRepo)
 	flags := app.NewFlagService(flagRepo, envRepo)
+	admin := strings.Repeat("a", 64)
+	auth, err := app.NewAuthService(admin, memory.NewSDKTokenRepository(), envRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
 	project, err := projects.Create(context.Background(), app.CreateProjectInput{Key: "p", Name: "Project"})
 	if err != nil {
 		t.Fatal(err)
@@ -67,10 +77,15 @@ func TestServe_ShutdownClosesActiveSSEStream(t *testing.T) {
 	defer func() { _ = listener.Close() }()
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, listener, httpapi.NewServer(projects, environments, flags, httpapi.ServerOptions{}), time.Second)
+		done <- serve(ctx, listener, httpapi.NewServer(projects, environments, flags, httpapi.ServerOptions{Auth: auth}), time.Second)
 	}()
 	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://" + listener.Addr().String() + "/api/v1/environments/" + env.ID + "/stream")
+	req, err := http.NewRequest(http.MethodGet, "http://"+listener.Addr().String()+"/api/v1/environments/"+env.ID+"/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+admin)
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

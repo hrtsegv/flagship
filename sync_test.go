@@ -43,7 +43,7 @@ func waitForBool(t *testing.T, client *flagship.Client, key string, defaultValue
 // environment, and flag (new-checkout, disabled) already created, for
 // tests that exercise Sync against the genuine server rather than a
 // hand-rolled fake.
-func newRealFlagshipServer(t *testing.T) (server *httptest.Server, flagSvc *app.FlagService, flag domain.Flag, environmentID string) {
+func newRealFlagshipServer(t *testing.T) (server *httptest.Server, flagSvc *app.FlagService, flag domain.Flag, environmentID, token string) {
 	t.Helper()
 
 	projectRepo := memory.NewProjectRepository()
@@ -52,7 +52,8 @@ func newRealFlagshipServer(t *testing.T) (server *httptest.Server, flagSvc *app.
 	projectSvc := app.NewProjectService(projectRepo)
 	environmentSvc := app.NewEnvironmentService(environmentRepo, projectRepo)
 	flagSvc = app.NewFlagService(flagRepo, environmentRepo)
-	server = httptest.NewServer(httpapi.NewServer(projectSvc, environmentSvc, flagSvc, httpapi.ServerOptions{}))
+	auth := newTestAuth(t, environmentRepo)
+	server = httptest.NewServer(httpapi.NewServer(projectSvc, environmentSvc, flagSvc, httpapi.ServerOptions{Auth: auth}))
 
 	ctx := context.Background()
 	project, err := projectSvc.Create(ctx, app.CreateProjectInput{Key: "ecommerce", Name: "Ecommerce"})
@@ -68,7 +69,11 @@ func newRealFlagshipServer(t *testing.T) (server *httptest.Server, flagSvc *app.
 		t.Fatal(err)
 	}
 
-	return server, flagSvc, flag, env.ID
+	_, token, err = auth.CreateSDKToken(ctx, env.ID, "integration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return server, flagSvc, flag, env.ID, token
 }
 
 func TestSync_ReturnsErrorForInvalidConfig(t *testing.T) {
@@ -251,7 +256,7 @@ func TestSync_HeartbeatsKeepStreamOpen(t *testing.T) {
 }
 
 func TestSync_ExpiredReplayRecoversWithoutAnotherMutation(t *testing.T) {
-	server, svc, flag, environmentID := newRealFlagshipServer(t)
+	server, svc, flag, environmentID, token := newRealFlagshipServer(t)
 	defer server.Close()
 	enabled := true
 	for i := 0; i < 1001; i++ {
@@ -265,7 +270,7 @@ func TestSync_ExpiredReplayRecoversWithoutAnotherMutation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
-		_ = flagship.Sync(ctx, client, flagship.SyncConfig{BaseURL: server.URL, EnvironmentID: environmentID})
+		_ = flagship.Sync(ctx, client, flagship.SyncConfig{BaseURL: server.URL, EnvironmentID: environmentID, Token: token})
 	}()
 	waitForBool(t, client, flag.Key, false, true)
 }
@@ -327,7 +332,7 @@ func (w *pausedFlushWriter) Flush() {
 func (w *pausedFlushWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func TestSync_SlowConsumerRecoversFinalDroppedUpdate(t *testing.T) {
-	original, svc, flag, environmentID := newRealFlagshipServer(t)
+	original, svc, flag, environmentID, token := newRealFlagshipServer(t)
 	handler := original.Config.Handler
 	original.Close()
 
@@ -356,7 +361,7 @@ func TestSync_SlowConsumerRecoversFinalDroppedUpdate(t *testing.T) {
 	}))
 	go func() {
 		_ = flagship.Sync(ctx, client, flagship.SyncConfig{
-			BaseURL: server.URL, EnvironmentID: environmentID,
+			BaseURL: server.URL, EnvironmentID: environmentID, Token: token,
 			MinBackoff: time.Millisecond, MaxBackoff: time.Millisecond,
 		})
 	}()
@@ -382,7 +387,7 @@ func TestSync_SlowConsumerRecoversFinalDroppedUpdate(t *testing.T) {
 }
 
 func TestSync_StopsOnContextCancellation(t *testing.T) {
-	server, _, _, environmentID := newRealFlagshipServer(t)
+	server, _, _, environmentID, token := newRealFlagshipServer(t)
 	defer server.Close()
 
 	client := flagship.NewClient(nil)
@@ -390,7 +395,7 @@ func TestSync_StopsOnContextCancellation(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- flagship.Sync(ctx, client, flagship.SyncConfig{BaseURL: server.URL, EnvironmentID: environmentID})
+		done <- flagship.Sync(ctx, client, flagship.SyncConfig{BaseURL: server.URL, EnvironmentID: environmentID, Token: token})
 	}()
 
 	waitForBool(t, client, "new-checkout", true, false) // wait for it to actually connect and bootstrap
@@ -407,7 +412,7 @@ func TestSync_StopsOnContextCancellation(t *testing.T) {
 }
 
 func TestSync_AppliesLiveEventsFromRealServer(t *testing.T) {
-	server, flagSvc, flag, environmentID := newRealFlagshipServer(t)
+	server, flagSvc, flag, environmentID, token := newRealFlagshipServer(t)
 	defer server.Close()
 
 	client := flagship.NewClient(nil)
@@ -415,7 +420,7 @@ func TestSync_AppliesLiveEventsFromRealServer(t *testing.T) {
 	defer cancel()
 
 	go func() {
-		_ = flagship.Sync(ctx, client, flagship.SyncConfig{BaseURL: server.URL, EnvironmentID: environmentID})
+		_ = flagship.Sync(ctx, client, flagship.SyncConfig{BaseURL: server.URL, EnvironmentID: environmentID, Token: token})
 	}()
 
 	waitForBool(t, client, "new-checkout", true, false) // bootstrapped to the initial (disabled) state

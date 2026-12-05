@@ -110,6 +110,7 @@ func (h *flagHandler) configuration(w http.ResponseWriter, r *http.Request) {
 // before the client continues consuming the same live stream.
 func (h *flagHandler) stream(w http.ResponseWriter, r *http.Request) {
 	environmentID := r.PathValue("environmentID")
+	ctx := r.Context()
 
 	sinceVersion := 0
 	if raw := r.Header.Get("Last-Event-ID"); raw != "" {
@@ -121,15 +122,18 @@ func (h *flagHandler) stream(w http.ResponseWriter, r *http.Request) {
 		sinceVersion = parsed
 	}
 
-	sub, err := h.svc.Stream(r.Context(), environmentID, sinceVersion)
+	sub, err := h.svc.Stream(ctx, environmentID, sinceVersion)
 	if err != nil {
-		if !errors.Is(err, domain.ErrNotFound) && r.Context().Err() == nil {
+		if !errors.Is(err, domain.ErrNotFound) && ctx.Err() == nil {
 			h.metrics.setupErrors.Add(1)
 		}
 		writeError(w, err)
 		return
 	}
 	defer sub.Unsubscribe()
+	if ctx.Err() != nil {
+		return
+	}
 
 	if !supportsFlushing(w) {
 		h.metrics.setupErrors.Add(1)
@@ -147,7 +151,6 @@ func (h *flagHandler) stream(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 	if !writeStreamFrame(w, "") {
@@ -156,6 +159,10 @@ func (h *flagHandler) stream(w http.ResponseWriter, r *http.Request) {
 
 	if !sub.Replayable {
 		h.metrics.resetStarts.Add(1)
+		if ctx.Err() != nil {
+			writeFailed = false
+			return
+		}
 		data, err := json.Marshal(configurationResetPayload{Environment: sub.Environment.Key})
 		if err != nil {
 			return
@@ -169,6 +176,10 @@ func (h *flagHandler) stream(w http.ResponseWriter, r *http.Request) {
 		h.metrics.liveStarts.Add(1)
 	}
 	for _, e := range sub.Events {
+		if ctx.Err() != nil {
+			writeFailed = false
+			return
+		}
 		if !writeConfigEvent(w, sub.Environment.Key, e) {
 			return
 		}
@@ -179,11 +190,11 @@ func (h *flagHandler) stream(w http.ResponseWriter, r *http.Request) {
 
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			writeFailed = false
 			return
 		case e, ok := <-sub.Live:
-			if !ok {
+			if !ok || ctx.Err() != nil {
 				writeFailed = false
 				return
 			}
@@ -191,6 +202,10 @@ func (h *flagHandler) stream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-heartbeat.C:
+			if ctx.Err() != nil {
+				writeFailed = false
+				return
+			}
 			if !writeStreamFrame(w, ": heartbeat\n\n") {
 				return
 			}

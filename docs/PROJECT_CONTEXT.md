@@ -57,8 +57,9 @@ A forward version gap triggers a full fetch on the same connection; subsequent
 stale events are ignored until sequential application resumes. Dropped
 connections retry with full-jitter exponential backoff, defaulting to a 500 ms
 initial ceiling and 30 s maximum. `Sync` blocks in its caller's goroutine and
-returns on context cancellation, invalid startup configuration, or
-`ErrWrongEnvironment`. `OnError` reports transient failures before retry.
+returns on context cancellation, invalid startup configuration,
+`ErrWrongEnvironment`, or HTTP 401, 403, 404, and returned redirects.
+`OnError` reports transient failures before retry.
 
 Each snapshot fetch and SSE header wait defaults to 10 seconds. A stream
 gets 60 seconds per complete frame, including comment heartbeats. `SyncConfig`
@@ -124,6 +125,15 @@ changing repository contracts, update both implementations and their tests.
 Routes are registered explicitly with method-aware `http.ServeMux` patterns in
 [server.go](../internal/httpapi/server.go). All paths below start with `/api/v1`.
 
+API routes require a bearer credential. The startup operator token grants
+administrative access. SDK tokens grant read access to snapshots and streams
+only for the stored environment ID. [auth.go](../internal/app/auth.go) issues
+random secrets, verifies their SHA-256 digests through the credential
+repository, and serializes stream registration with revocation. After
+revocation, new requests fail authorization, and authenticated stream handlers
+have their contexts canceled. `SyncConfig.Token` and `FetchSnapshotWithToken`
+attach credentials and disable redirects for authenticated requests.
+
 The operational routes `GET /healthz`, `GET /readyz`, and `GET /metrics` are
 outside that prefix.
 Liveness does not query PostgreSQL. Readiness invokes the injected database
@@ -146,6 +156,8 @@ flushes and deadlines. See the [operator guide](../README.md#observability).
 | DELETE | `/flags/{flagID}` | Delete a flag; success returns 204 |
 | GET | `/environments/{environmentID}/configuration` | Authoritative full configuration |
 | GET | `/environments/{environmentID}/stream` | Replay and live SSE |
+| POST, GET | `/environments/{environmentID}/sdk-tokens` | Issue a credential or list its metadata (admin) |
+| DELETE | `/environments/{environmentID}/sdk-tokens/{tokenID}` | Revoke a credential and close its streams (admin) |
 
 Create responses use 201; other JSON successes use 200. Lists are JSON arrays.
 Flag patches use pointer fields so an omitted field differs from an explicit
@@ -247,7 +259,7 @@ go test ./internal/postgres/...  # requires FLAGSHIP_TEST_DATABASE_URL to exerci
 
 [postgres/testutil_test.go](../internal/postgres/testutil_test.go) skips tests
 when `FLAGSHIP_TEST_DATABASE_URL` is absent, migrates once per test binary,
-and truncates all four application tables before each test. Use a disposable
+and truncates the application tables before each test. Use a disposable
 database and do not run concurrent suites against the same database.
 
 [CI](../.github/workflows/ci.yml) uses the Go version from `go.mod`, a PostgreSQL
@@ -259,12 +271,12 @@ Checks are formatting, vet, lint, build, tests, and race tests.
 - PostgreSQL state is durable, but live delivery is in-process. Separate
   server/repository instances do not receive each other's publications. One
   active server is the supported deployment; horizontal scaling is outside scope.
-- The server requires `DATABASE_URL` and runs migrations automatically.
+- The server requires `DATABASE_URL` and `FLAGSHIP_ADMIN_TOKEN` and runs migrations automatically.
   `HTTP_ADDR` defaults to `:8080`; `SHUTDOWN_TIMEOUT` defaults to `10s`.
   SIGINT/SIGTERM cancels request contexts, including SSE, and initiates bounded
   shutdown before the database pool closes. Header/read/write/idle timeouts are
   5/15/30/60 seconds. SSE renews its 30-second write deadline per frame.
-- Authentication, targeting/rollouts, and operational features remain roadmap
+- Targeting/rollouts and release operations remain roadmap
   work; consult the README for the current list before assuming they exist.
 - `UpdateSnapshot` rejects a different environment once the client is configured.
   `ApplyEvent` checks the environment before the version, and rejects unsupported

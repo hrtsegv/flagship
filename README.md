@@ -83,6 +83,8 @@ fast unit test suite uses, but the server binary requires PostgreSQL):
 - Create/list **environments** (scoped to a project)
 - Create/list/get/update/delete **boolean feature flags** (scoped to an
   environment) — a deleted flag's key becomes reusable
+- Authenticated administration and environment-scoped SDK tokens for
+  snapshot and stream access, with issuance, rotation, and revocation
 - Server-generated IDs, enforced key-uniqueness invariants, and a
   version counter that increments on every flag mutation, including deletes
 - `GET .../configuration` — an environment's full current config plus a
@@ -122,18 +124,19 @@ evaluation, plus the client-side half of the versioned sync protocol:
 - Sync retries timed-out snapshot requests, stream connections, and stalled
   streams while local reads continue using the last valid snapshot.
 
-**Still to build:** operational hardening, observability, authentication and
-authorization, targeting rules, percentage rollouts, audit history and rollback,
+**Still to build:** targeting rules, percentage rollouts, audit history and rollback,
 and a dashboard. See [Roadmap](#roadmap). Multi-instance control-plane operation
 is outside the [project scope](#project-goal-and-scope).
 
 ## Quick start
 
-The server requires PostgreSQL — point `DATABASE_URL` at one (pending schema
-migrations run automatically on startup):
+The server requires PostgreSQL and an administrator bearer token. Set
+`DATABASE_URL` and generate a random 32-byte secret encoded as 64 hexadecimal
+characters. Pending schema migrations run on startup.
 
 ```bash
 export DATABASE_URL=postgres://user:pass@localhost:5432/flagship?sslmode=disable
+export FLAGSHIP_ADMIN_TOKEN="$(openssl rand -hex 32)"
 go run ./cmd/flagship
 ```
 
@@ -148,7 +151,8 @@ Normal HTTP requests have a five-second header timeout, a 15-second read
 timeout, and a 30-second write timeout. SSE renews the write deadline for
 every frame, so healthy streams can stay open while stalled writes time out.
 
-Create a project, an environment, and a flag, then read it back:
+Create a project, an environment, and a flag, then read it back. Run the
+commands with the same `FLAGSHIP_ADMIN_TOKEN` set in your shell.
 
 Mutation requests accept one JSON object containing only supported fields,
 with a 1 MiB body limit. Unknown fields, trailing JSON/data, and a `null` body
@@ -157,25 +161,42 @@ and increments versions as usual.
 
 ```bash
 curl -s -X POST localhost:8080/api/v1/projects \
+  -H "Authorization: Bearer $FLAGSHIP_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"key":"ecommerce","name":"Ecommerce"}'
 
-curl -s -X POST localhost:8080/api/v1/projects/<projectID>/environments \
+# Set PROJECT_ID to the ID in the project response.
+curl -s -X POST "localhost:8080/api/v1/projects/$PROJECT_ID/environments" \
+  -H "Authorization: Bearer $FLAGSHIP_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"key":"production","name":"Production"}'
 
-curl -s -X POST localhost:8080/api/v1/environments/<environmentID>/flags \
+# Set ENVIRONMENT_ID to the ID in the environment response.
+curl -s -X POST "localhost:8080/api/v1/environments/$ENVIRONMENT_ID/flags" \
+  -H "Authorization: Bearer $FLAGSHIP_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"key":"new-checkout","name":"New Checkout","enabled":false}'
 
-curl -s -X PATCH localhost:8080/api/v1/flags/<flagID> \
+# Set FLAG_ID to the ID in the flag response.
+curl -s -X PATCH "localhost:8080/api/v1/flags/$FLAG_ID" \
+  -H "Authorization: Bearer $FLAGSHIP_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"enabled":true}'
 
-curl -s localhost:8080/api/v1/environments/<environmentID>/configuration
+curl -s -X POST "localhost:8080/api/v1/environments/$ENVIRONMENT_ID/sdk-tokens" \
+  -H "Authorization: Bearer $FLAGSHIP_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"checkout-service"}'
+# Enter the response's token value, then press Enter.
+read -rs FLAGSHIP_SDK_TOKEN
+export FLAGSHIP_SDK_TOKEN
+
+curl -s "localhost:8080/api/v1/environments/$ENVIRONMENT_ID/configuration" \
+  -H "Authorization: Bearer $FLAGSHIP_SDK_TOKEN"
 # {"version":2,"environment":"production","flags":[{"key":"new-checkout","enabled":true}]}
 
-curl -s -N localhost:8080/api/v1/environments/<environmentID>/stream
+curl -s -N "localhost:8080/api/v1/environments/$ENVIRONMENT_ID/stream" \
+  -H "Authorization: Bearer $FLAGSHIP_SDK_TOKEN"
 # id: 1
 # event: configuration.updated
 # data: {"environment":"production","version":1,"type":"flag_created","flag_key":"new-checkout","enabled":false}
@@ -191,6 +212,7 @@ client := flagship.NewClient(nil)
 go flagship.Sync(ctx, client, flagship.SyncConfig{
 	BaseURL:       "http://localhost:8080",
 	EnvironmentID: environmentID,
+	Token:         os.Getenv("FLAGSHIP_SDK_TOKEN"),
 })
 // client.Bool("new-checkout", false) now reflects live changes to the
 // flag, made through the API above, with no restart and no polling.
@@ -201,22 +223,21 @@ go flagship.Sync(ctx, client, flagship.SyncConfig{
 The second covers the wait for SSE response headers. `StreamIdleTimeout`
 defaults to 60 seconds per complete SSE frame, including server heartbeats,
 which arrive every 20 seconds. Snapshot bodies are capped at 32 MiB and
-individual SSE frames at 16 MiB. The standalone `FetchSnapshot` uses the
-same size cap and a 10-second deadline.
+individual SSE frames at 16 MiB. The standalone `FetchSnapshotWithToken` uses
+the same size cap and a 10-second deadline.
 
 [`example/`](example/) is a small, runnable version of exactly this: it
 connects, prints a flag's value, and keeps printing it live as you flip it
 through the API — no restart, no polling.
 
 ```bash
-go run ./example -environment=<environmentID>
-# in another terminal: curl -X PATCH .../flags/<flagID> -d '{"enabled":true}'
+go run ./example -environment="$ENVIRONMENT_ID"
+# In another terminal, use the authenticated PATCH command above to flip the flag.
 # the running example prints the new value immediately
 ```
 
-`FetchSnapshot` alone is still there for a one-shot fetch with no live
-updates, and a `Snapshot` can be constructed directly, which is enough to
-evaluate flags locally without a server at all:
+A `Snapshot` can also be constructed directly to evaluate flags locally
+without a server:
 
 ```go
 package main
@@ -237,6 +258,36 @@ func main() {
 	fmt.Println(client.Bool("does-not-exist", false)) // false (fallback)
 }
 ```
+
+## Access control
+
+The operator token in `FLAGSHIP_ADMIN_TOKEN` grants access to all API routes.
+Use `Authorization: Bearer <token>` for API requests. Missing, invalid, and
+revoked credentials return HTTP 401. Valid tokens with insufficient scope
+return HTTP 403. The health and metrics endpoints remain available to
+infrastructure probes and scrapers. Use HTTPS at the deployment ingress
+when credentials travel over a network. [Bearer token usage](https://www.rfc-editor.org/rfc/rfc6750.html)
+
+Administrators issue and list credentials at
+`/api/v1/environments/{environmentID}/sdk-tokens`. A token grants read access
+to `/configuration` and `/stream` for that environment ID. It cannot list or
+change flags, discover other environments, or manage credentials.
+The creation response returns the secret once. PostgreSQL stores its digest
+and the list response contains metadata only.
+
+To rotate an SDK credential, issue a replacement, update the application
+and restart its sync loop with the new token, then send an authenticated
+`DELETE /api/v1/environments/{environmentID}/sdk-tokens/{tokenID}` for
+the old ID. Deletion is idempotent and cancels open streams using that
+credential on the active server. To rotate the operator token, change
+`FLAGSHIP_ADMIN_TOKEN` and restart the server.
+
+The SDK supplies `SyncConfig.Token` on bootstrap, recovery, and stream
+requests. `FetchSnapshotWithToken` supplies it for one-shot requests.
+Requests using those token options stop at redirects. `Sync` stops on a
+returned redirect, 401, 403, or 404 and leaves the last valid snapshot
+available for local evaluation. Inspect `*flagship.HTTPStatusError` with
+`errors.As` to handle those responses.
 
 ## Observability
 
@@ -390,7 +441,7 @@ Completion checklist, roughly in order:
   stream detection, and validation/size limits for SSE payloads
 - [x] Observability: request/error and synchronization metrics, structured
   request logs, and operator guidance
-- [ ] Authentication/authorization: protected administration and scoped,
+- [x] Authentication/authorization: protected administration and scoped,
   read-only SDK credentials for configuration fetches and streams
 - [ ] Targeting rules: evaluate against application-supplied attributes such
   as country or plan, with explicit rule ordering and fallback semantics

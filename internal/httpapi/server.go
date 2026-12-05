@@ -8,8 +8,9 @@ import (
 	"github.com/hrtsegv/flagship/internal/app"
 )
 
-// ServerOptions configures readiness and observability.
+// ServerOptions configures authentication, readiness, and observability.
 type ServerOptions struct {
+	Auth *app.AuthService
 	// A nil CheckReady leaves readiness unavailable.
 	CheckReady func(context.Context) error
 	// A nil Logger disables request logging.
@@ -33,21 +34,29 @@ func NewServer(projects *app.ProjectService, environments *app.EnvironmentServic
 	ph := &projectHandler{svc: projects}
 	eh := &environmentHandler{svc: environments}
 	fh := &flagHandler{svc: flags, metrics: metrics}
+	th := sdkTokenHandler{auth: options.Auth}
+	admin := func(pattern string, handler http.HandlerFunc) {
+		mux.HandleFunc(pattern, requireAuth(options.Auth, adminAccess, handler))
+	}
 
-	mux.HandleFunc("POST /api/v1/projects", ph.create)
-	mux.HandleFunc("GET /api/v1/projects", ph.list)
+	admin("POST /api/v1/projects", ph.create)
+	admin("GET /api/v1/projects", ph.list)
 
-	mux.HandleFunc("POST /api/v1/projects/{projectID}/environments", eh.create)
-	mux.HandleFunc("GET /api/v1/projects/{projectID}/environments", eh.list)
+	admin("POST /api/v1/projects/{projectID}/environments", eh.create)
+	admin("GET /api/v1/projects/{projectID}/environments", eh.list)
 
-	mux.HandleFunc("POST /api/v1/environments/{environmentID}/flags", fh.create)
-	mux.HandleFunc("GET /api/v1/environments/{environmentID}/flags", fh.list)
-	mux.HandleFunc("GET /api/v1/environments/{environmentID}/configuration", fh.configuration)
-	mux.HandleFunc("GET /api/v1/environments/{environmentID}/stream", fh.stream)
+	admin("POST /api/v1/environments/{environmentID}/flags", fh.create)
+	admin("GET /api/v1/environments/{environmentID}/flags", fh.list)
+	mux.HandleFunc("GET /api/v1/environments/{environmentID}/configuration", requireAuth(options.Auth, sdkReadAccess, fh.configuration))
+	mux.HandleFunc("GET /api/v1/environments/{environmentID}/stream", requireAuth(options.Auth, sdkStreamAccess, fh.stream))
 
-	mux.HandleFunc("GET /api/v1/flags/{flagID}", fh.get)
-	mux.HandleFunc("PATCH /api/v1/flags/{flagID}", fh.update)
-	mux.HandleFunc("DELETE /api/v1/flags/{flagID}", fh.delete)
+	admin("GET /api/v1/flags/{flagID}", fh.get)
+	admin("PATCH /api/v1/flags/{flagID}", fh.update)
+	admin("DELETE /api/v1/flags/{flagID}", fh.delete)
+
+	admin("POST /api/v1/environments/{environmentID}/sdk-tokens", th.create)
+	admin("GET /api/v1/environments/{environmentID}/sdk-tokens", th.list)
+	admin("DELETE /api/v1/environments/{environmentID}/sdk-tokens/{tokenID}", th.revoke)
 
 	return metrics.observe(mux, options.Logger)
 }

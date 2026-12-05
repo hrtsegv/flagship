@@ -35,11 +35,28 @@ type configurationPayload struct {
 // used both to bootstrap a Client and, when Client.ApplyEvent reports
 // ErrVersionGap, to recover from one.
 func FetchSnapshot(ctx context.Context, httpClient *http.Client, baseURL, environmentID string) (*Snapshot, error) {
+	return fetchSnapshotFrom(ctx, httpClient, baseURL, environmentID, "")
+}
+
+// FetchSnapshotWithToken is FetchSnapshot with an explicit bearer token.
+// Use an environment-scoped SDK token. Redirects are returned as errors.
+func FetchSnapshotWithToken(ctx context.Context, httpClient *http.Client, baseURL, environmentID, token string) (*Snapshot, error) {
+	if token == "" {
+		return nil, errors.New("flagship: a bearer token is required")
+	}
+	return fetchSnapshotFrom(ctx, httpClient, baseURL, environmentID, token)
+}
+
+func fetchSnapshotFrom(ctx context.Context, httpClient *http.Client, baseURL, environmentID, token string) (*Snapshot, error) {
 	environment, err := environmentURL(baseURL, environmentID)
 	if err != nil {
 		return nil, err
 	}
-	return fetchSnapshot(ctx, httpClient, environment.JoinPath("configuration").String(), defaultSnapshotTimeout)
+	client, err := syncHTTPClient(httpClient, token)
+	if err != nil {
+		return nil, err
+	}
+	return fetchSnapshot(ctx, client, environment.JoinPath("configuration").String(), token, defaultSnapshotTimeout)
 }
 
 // environmentURL keeps a proxy path prefix and treats the environment ID as
@@ -55,17 +72,16 @@ func environmentURL(baseURL, environmentID string) (*url.URL, error) {
 	return base.JoinPath("api/v1/environments", url.PathEscape(environmentID)), nil
 }
 
-func fetchSnapshot(ctx context.Context, httpClient *http.Client, endpoint string, timeout time.Duration) (*Snapshot, error) {
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
-
+func fetchSnapshot(ctx context.Context, httpClient *http.Client, endpoint, token string, timeout time.Duration) (*Snapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("flagship: building configuration request: %w", err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
 	resp, err := httpClient.Do(req)
@@ -75,7 +91,7 @@ func fetchSnapshot(ctx context.Context, httpClient *http.Client, endpoint string
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("flagship: fetching configuration: unexpected status %d", resp.StatusCode)
+		return nil, fmt.Errorf("flagship: fetching configuration: %w", &HTTPStatusError{StatusCode: resp.StatusCode})
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSnapshotBytes+1))

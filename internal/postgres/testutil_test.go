@@ -44,7 +44,7 @@ func testPool(t *testing.T) *pgxpool.Pool {
 	}
 	t.Cleanup(pool.Close)
 
-	if _, err := pool.Exec(context.Background(), `TRUNCATE TABLE projects, environments, flags, config_events CASCADE`); err != nil {
+	if _, err := pool.Exec(context.Background(), `TRUNCATE TABLE projects, environments, flags, config_events, sdk_tokens CASCADE`); err != nil {
 		t.Fatalf("truncating test tables: %v", err)
 	}
 

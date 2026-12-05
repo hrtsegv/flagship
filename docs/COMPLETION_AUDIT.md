@@ -1,7 +1,7 @@
 # Single-instance completion audit
 
 First reviewed on 2026-10-14 against the code and tests. This audit also
-covers the SDK transport and observability milestones. The
+covers the SDK transport, observability, and access control milestones. The
 [README](../README.md#roadmap) owns milestone order and project scope.
 The supported deployment is one active Go server with PostgreSQL.
 
@@ -18,6 +18,7 @@ The supported deployment is one active Go server with PostgreSQL.
 | HTTP input handling | All mutation handlers reject unknown fields, extra JSON, null bodies, and bodies over 1 MiB before changing state. Empty flag patches remain valid. |
 | Runtime operation | Configurable listening, bounded HTTP I/O, renewable SSE write deadlines, signal-driven shutdown, lifecycle logs, and liveness/readiness checks are implemented. |
 | Observability | Structured HTTP request logs and Prometheus metrics show request errors, active streams, replay/reset starts, setup/write errors, and subscriber overflows. Replay database failures return an HTTP error before the stream starts. The README documents how to inspect these signals. |
+| Access control | The required operator token protects administration. PostgreSQL stores digests for SDK tokens scoped to one environment's snapshot and stream. Revocation closes open streams. The SDK sends bearer credentials and treats authorization failures as terminal. |
 
 Validation includes normal and race tests with a disposable PostgreSQL 16
 database, vet, formatting, and golangci-lint v2.12.2. Regression tests for
@@ -27,20 +28,6 @@ after a full process restart, clean SIGTERM with an active SSE stream, and
 readiness failure/recovery during a real database pause.
 
 ## Remaining implementation gaps
-
-### Authentication and authorization
-
-There is no credential model, authenticated request identity, route access
-control, credential rotation/revocation, or built-in SDK credential option.
-Implement authenticated administration and environment-scoped read access to
-configuration/streams. Keep credential storage and verification separate from
-flag evaluation. Define SDK behavior for persistent authorization and
-not-found responses.
-
-Acceptance: anonymous and wrongly scoped requests fail; SDK readers cannot
-mutate flags or enumerate other environments; revoked credentials stop working;
-authenticated snapshot fetch and reconnect work end to end. Dashboard login
-must use the same authorization rules.
 
 ### Targeting and percentage rollouts
 
@@ -77,6 +64,7 @@ history or partial state; rollback reaches already connected SDKs.
 There is no frontend or static asset serving. Build the dashboard into the
 single-server deployment and use the authenticated API for project/environment
 navigation, flag changes, targeting, rollouts, and history/rollback.
+Dashboard login must use the same authorization rules.
 Projects and environments currently support creation/listing only; define and
 implement their metadata-editing and archival/deletion policy without losing
 referential integrity or audit history.

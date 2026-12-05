@@ -22,12 +22,13 @@ func TestObservability_UsesRouteTemplatesAndStatus(t *testing.T) {
 	envs := memory.NewEnvironmentRepository()
 	flags := app.NewFlagService(memory.NewFlagRepository(), envs)
 	h := NewServer(nil, nil, flags, ServerOptions{
+		Auth:       testAuth(envs),
 		Logger:     slog.New(slog.NewJSONHandler(&logs, nil)),
 		CheckReady: func(context.Context) error { return errors.New("private-database-detail") },
 	})
 	for _, id := range []string{"private-id-a", "private-id-b"} {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/environments/"+id+"/configuration?token=private-query", nil)
-		req.Header.Set("Authorization", "Bearer private-token")
+		adminRequest(req)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusNotFound {
@@ -59,7 +60,8 @@ func TestObservability_UsesRouteTemplatesAndStatus(t *testing.T) {
 		!strings.Contains(got, `"route":"GET /readyz","status":503,"duration_ms":`) {
 		t.Errorf("readiness error missing from request logs: %s", got)
 	}
-	if strings.Contains(logs.String(), "private-") || strings.Contains(rec.Body.String(), "private-") {
+	if strings.Contains(logs.String(), "private-") || strings.Contains(rec.Body.String(), "private-") ||
+		strings.Contains(logs.String(), testAdminToken) || strings.Contains(rec.Body.String(), testAdminToken) {
 		t.Fatal("request telemetry leaked concrete paths, credentials, or database error details")
 	}
 }
@@ -86,7 +88,11 @@ func TestObservability_OversizedRequestStillClosesConnection(t *testing.T) {
 	server := httptest.NewServer(newTestServer())
 	defer server.Close()
 	body := `{"key":"p","name":"p"}` + strings.Repeat(" ", maxRequestBodyBytes)
-	resp, err := server.Client().Post(server.URL+"/api/v1/projects", "application/json", strings.NewReader(body))
+	clientReq, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/projects", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.Client().Do(adminRequest(clientReq))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +112,7 @@ func TestObservability_TracksSSEAndPreservesResponseController(t *testing.T) {
 	if _, err := repo.Create(ctx, domain.Flag{ID: "f1", EnvironmentID: "e1", Key: "flag"}); err != nil {
 		t.Fatal(err)
 	}
-	h := NewServer(nil, nil, app.NewFlagService(repo, envs), ServerOptions{SubscriberOverflows: repo.SubscriberOverflows})
+	h := NewServer(nil, nil, app.NewFlagService(repo, envs), ServerOptions{Auth: testAuth(envs), SubscriberOverflows: repo.SubscriberOverflows})
 	for _, tc := range []struct {
 		mode, since, event string
 		frames             int
@@ -137,7 +143,7 @@ func TestObservability_TracksSSEAndPreservesResponseController(t *testing.T) {
 					return nil
 				},
 			}
-			h.ServeHTTP(w, req)
+			h.ServeHTTP(w, adminRequest(req))
 			if w.Code != http.StatusOK || !w.Flushed || w.deadlines != tc.frames || !strings.Contains(w.Body.String(), tc.event) {
 				t.Fatalf("stream: status %d, flushed %t, deadlines %d, body %q", w.Code, w.Flushed, w.deadlines, w.Body.String())
 			}
@@ -182,7 +188,7 @@ func TestObservability_ReplayFailureReturnsHTTPErrorInsteadOfReset(t *testing.T)
 		t.Fatal(err)
 	}
 	flags := app.NewFlagService(failedReplayRepository{}, envs)
-	h := NewServer(nil, nil, flags, ServerOptions{})
+	h := NewServer(nil, nil, flags, ServerOptions{Auth: testAuth(envs)})
 	rec := doRequest(t, h, http.MethodGet, "/api/v1/environments/e1/stream", nil)
 	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "configuration.reset") {
 		t.Fatalf("stream response = %d %s, want 500 without reset", rec.Code, rec.Body.String())

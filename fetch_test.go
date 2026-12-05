@@ -136,7 +136,8 @@ func TestApplyEvent_GapRecovery_AgainstRealServer(t *testing.T) {
 	projectSvc := app.NewProjectService(projectRepo)
 	environmentSvc := app.NewEnvironmentService(environmentRepo, projectRepo)
 	flagSvc := app.NewFlagService(flagRepo, environmentRepo)
-	server := httptest.NewServer(httpapi.NewServer(projectSvc, environmentSvc, flagSvc, httpapi.ServerOptions{}))
+	auth := newTestAuth(t, environmentRepo)
+	server := httptest.NewServer(httpapi.NewServer(projectSvc, environmentSvc, flagSvc, httpapi.ServerOptions{Auth: auth}))
 	defer server.Close()
 
 	ctx := context.Background()
@@ -171,7 +172,11 @@ func TestApplyEvent_GapRecovery_AgainstRealServer(t *testing.T) {
 		t.Fatal("ApplyEvent() error = nil, want ErrVersionGap")
 	}
 
-	recovered, err := flagship.FetchSnapshot(ctx, server.Client(), server.URL, env.ID)
+	_, token, err := auth.CreateSDKToken(ctx, env.ID, "integration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := flagship.FetchSnapshotWithToken(ctx, server.Client(), server.URL, env.ID, token)
 	if err != nil {
 		t.Fatalf("FetchSnapshot() unexpected error: %v", err)
 	}
@@ -181,4 +186,13 @@ func TestApplyEvent_GapRecovery_AgainstRealServer(t *testing.T) {
 	if got := client.Bool("new-checkout", true); got != false {
 		t.Errorf("Bool() after recovery = %v, want false (the flag's actual current state)", got)
 	}
+}
+
+func newTestAuth(t *testing.T, envs app.EnvironmentRepository) *app.AuthService {
+	t.Helper()
+	auth, err := app.NewAuthService(strings.Repeat("a", 64), memory.NewSDKTokenRepository(), envs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return auth
 }
