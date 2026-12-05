@@ -249,7 +249,10 @@ func TestFlagRepository_Delete_IncrementsConfigVersionAndScopesSnapshot(t *testi
 // published to it before t.Cleanup unsubscribes.
 func subscribeOnly(t *testing.T, repo *FlagRepository, environmentID string, sinceVersion int) ([]domain.ConfigEvent, bool) {
 	t.Helper()
-	events, replayable, _, unsubscribe := repo.SubscribeFrom(context.Background(), environmentID, sinceVersion)
+	events, replayable, _, unsubscribe, err := repo.SubscribeFrom(context.Background(), environmentID, sinceVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(unsubscribe)
 	return events, replayable
 }
@@ -429,7 +432,10 @@ func TestFlagRepository_SubscribeFrom_DeliversLiveEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, live, unsubscribe := repo.SubscribeFrom(ctx, "e1", 1)
+	_, _, live, unsubscribe, err := repo.SubscribeFrom(ctx, "e1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer unsubscribe()
 
 	enabled := true
@@ -456,7 +462,10 @@ func TestFlagRepository_SubscribeFrom_UnsubscribeStopsDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, live, unsubscribe := repo.SubscribeFrom(ctx, "e1", 1)
+	_, _, live, unsubscribe, err := repo.SubscribeFrom(ctx, "e1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	unsubscribe()
 
 	enabled := true
@@ -485,7 +494,10 @@ func TestFlagRepository_SubscribeFrom_SlowConsumerDoesNotBlockWriter(t *testing.
 		t.Fatal(err)
 	}
 
-	_, _, _, unsubscribe := repo.SubscribeFrom(ctx, "e1", 0)
+	_, _, _, unsubscribe, err := repo.SubscribeFrom(ctx, "e1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer unsubscribe()
 
 	// Fill the subscriber's buffer without ever draining it, then confirm
@@ -532,7 +544,10 @@ func TestFlagRepository_SubscribeFrom_ReplayLiveHandoffHasNoGapOrDuplicate(t *te
 		writeDone <- err
 	}()
 
-	events, replayable, live, unsubscribe := repo.SubscribeFrom(ctx, "e1", 0)
+	events, replayable, live, unsubscribe, err := repo.SubscribeFrom(ctx, "e1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer unsubscribe()
 	if !replayable {
 		t.Fatal("replayable = false, want true")
@@ -564,7 +579,10 @@ func TestFlagRepository_SubscribeFrom_ConcurrentWritesNeverDuplicate(t *testing.
 		t.Fatal(err)
 	}
 
-	events, _, live, unsubscribe := repo.SubscribeFrom(ctx, "e1", 0)
+	events, _, live, unsubscribe, err := repo.SubscribeFrom(ctx, "e1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer unsubscribe()
 
 	seen := make(map[int]bool)
@@ -626,9 +644,15 @@ func TestFlagRepository_SubscribeFrom_OverflowClosesOnlySlowSubscriber(t *testin
 	if _, err := repo.Create(ctx, domain.Flag{ID: "1", EnvironmentID: "e1", Key: "a"}); err != nil {
 		t.Fatal(err)
 	}
-	_, _, slow, unsubscribeSlow := repo.SubscribeFrom(ctx, "e1", 1)
+	_, _, slow, unsubscribeSlow, err := repo.SubscribeFrom(ctx, "e1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer unsubscribeSlow()
-	_, _, healthy, unsubscribeHealthy := repo.SubscribeFrom(ctx, "e1", 1)
+	_, _, healthy, unsubscribeHealthy, err := repo.SubscribeFrom(ctx, "e1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer unsubscribeHealthy()
 
 	for i := 0; i <= subscriberBufferSize; i++ {
@@ -661,6 +685,9 @@ func TestFlagRepository_SubscribeFrom_OverflowClosesOnlySlowSubscriber(t *testin
 	// Cleanup remains safe after eviction and when called repeatedly.
 	unsubscribeSlow()
 	unsubscribeSlow()
+	if got := repo.SubscriberOverflows(); got != 1 {
+		t.Fatalf("subscriber overflows = %d, want 1", got)
+	}
 	if _, err := repo.Update(ctx, "1", domain.FlagPatch{}); err != nil {
 		t.Fatal(err)
 	}

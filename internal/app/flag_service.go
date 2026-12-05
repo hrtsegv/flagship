@@ -123,7 +123,10 @@ func (s *FlagService) Stream(ctx context.Context, environmentID string, sinceVer
 		return StreamSubscription{}, err
 	}
 
-	events, replayable, live, unsubscribe := s.flags.SubscribeFrom(ctx, environmentID, sinceVersion)
+	events, replayable, live, unsubscribe, err := s.flags.SubscribeFrom(ctx, environmentID, sinceVersion)
+	if err != nil {
+		return StreamSubscription{}, err
+	}
 	return StreamSubscription{
 		Environment: env,
 		Events:      events,

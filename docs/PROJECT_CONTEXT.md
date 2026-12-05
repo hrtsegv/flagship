@@ -124,9 +124,17 @@ changing repository contracts, update both implementations and their tests.
 Routes are registered explicitly with method-aware `http.ServeMux` patterns in
 [server.go](../internal/httpapi/server.go). All paths below start with `/api/v1`.
 
-The operational routes `GET /healthz` and `GET /readyz` are outside that prefix.
+The operational routes `GET /healthz`, `GET /readyz`, and `GET /metrics` are
+outside that prefix.
 Liveness does not query PostgreSQL. Readiness invokes the injected database
 check with a two-second deadline and returns 503 if it fails or is unconfigured.
+The metrics endpoint reports process-local HTTP and synchronization telemetry
+without querying PostgreSQL. Subscriber overflows are counted where the
+repository evicts the subscriber, independently of whether the stream handler
+manages to finish writing its buffered events. Request metrics and logs use
+registered route patterns and status codes. The middleware exposes
+`Unwrap` so `http.ResponseController` reaches the underlying writer for SSE
+flushes and deadlines. See the [operator guide](../README.md#observability).
 
 | Methods | Path | Purpose |
 | --- | --- | --- |
@@ -185,6 +193,8 @@ Important protocol details:
   reconnects using its installed version and replays or fetches a snapshot.
 - `SubscribeFrom` returns replay events, a replayable flag, a live channel,
   and an idempotent unsubscribe function that closes and removes the channel.
+  A repository error aborts subscription setup before the handler starts
+  writing SSE. A replay database failure returns HTTP 500.
   The handler always defers unsubscribe. If history is unavailable or the
   requested version is ahead, the HTTP layer sends this frame before live
   events, without an SSE ID or a configuration-version advance:
@@ -217,6 +227,7 @@ Important protocol details:
 | Entity rules and service validation/parent checks | `internal/domain/*_test.go`, `internal/app/*_test.go` |
 | Routes, JSON errors, CRUD, snapshots, replay/live streaming | `internal/httpapi/server_test.go` |
 | Probe isolation, readiness failures/deadlines | `internal/httpapi/health_test.go` |
+| Request metrics/log fields, SSE flush/deadline forwarding and replay diagnostics | `internal/httpapi/observe_test.go` |
 | Runtime config, SSE shutdown, bounded forced shutdown | `cmd/flagship/main_test.go` |
 | Repository uniqueness, versions, concurrency, retention, replay/live handoff | `internal/memory/*_test.go`, `internal/postgres/*_test.go` |
 

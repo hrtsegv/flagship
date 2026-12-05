@@ -23,7 +23,8 @@ const streamHeartbeatInterval = 20 * time.Second
 const streamWriteTimeout = 30 * time.Second
 
 type flagHandler struct {
-	svc *app.FlagService
+	svc     *app.FlagService
+	metrics *serverMetrics
 }
 
 func (h *flagHandler) create(w http.ResponseWriter, r *http.Request) {
@@ -122,16 +123,28 @@ func (h *flagHandler) stream(w http.ResponseWriter, r *http.Request) {
 
 	sub, err := h.svc.Stream(r.Context(), environmentID, sinceVersion)
 	if err != nil {
+		if !errors.Is(err, domain.ErrNotFound) && r.Context().Err() == nil {
+			h.metrics.setupErrors.Add(1)
+		}
 		writeError(w, err)
 		return
 	}
 	defer sub.Unsubscribe()
 
-	_, ok := w.(http.Flusher)
-	if !ok {
+	if !supportsFlushing(w) {
+		h.metrics.setupErrors.Add(1)
 		writeErrorResponse(w, http.StatusInternalServerError, "internal_error", "Streaming is not supported.")
 		return
 	}
+
+	h.metrics.activeStreams.Add(1)
+	defer h.metrics.activeStreams.Add(-1)
+	writeFailed := true
+	defer func() {
+		if writeFailed {
+			h.metrics.writeErrors.Add(1)
+		}
+	}()
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -142,6 +155,7 @@ func (h *flagHandler) stream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !sub.Replayable {
+		h.metrics.resetStarts.Add(1)
 		data, err := json.Marshal(configurationResetPayload{Environment: sub.Environment.Key})
 		if err != nil {
 			return
@@ -149,6 +163,10 @@ func (h *flagHandler) stream(w http.ResponseWriter, r *http.Request) {
 		if !writeStreamFrame(w, fmt.Sprintf("event: configuration.reset\ndata: %s\n\n", data)) {
 			return
 		}
+	} else if len(sub.Events) > 0 {
+		h.metrics.replayStarts.Add(1)
+	} else {
+		h.metrics.liveStarts.Add(1)
 	}
 	for _, e := range sub.Events {
 		if !writeConfigEvent(w, sub.Environment.Key, e) {
@@ -162,9 +180,11 @@ func (h *flagHandler) stream(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			writeFailed = false
 			return
 		case e, ok := <-sub.Live:
 			if !ok {
+				writeFailed = false
 				return
 			}
 			if !writeConfigEvent(w, sub.Environment.Key, e) {
@@ -174,6 +194,21 @@ func (h *flagHandler) stream(w http.ResponseWriter, r *http.Request) {
 			if !writeStreamFrame(w, ": heartbeat\n\n") {
 				return
 			}
+		}
+	}
+}
+
+// ResponseController follows Unwrap for flushing and write deadlines. Check
+// the same chain before committing SSE response headers.
+func supportsFlushing(w http.ResponseWriter) bool {
+	for {
+		switch writer := w.(type) {
+		case http.Flusher, interface{ FlushError() error }:
+			return true
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = writer.Unwrap()
+		default:
+			return false
 		}
 	}
 }

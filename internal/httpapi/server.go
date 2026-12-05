@@ -2,24 +2,37 @@ package httpapi
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 
 	"github.com/hrtsegv/flagship/internal/app"
 )
 
-// NewServer wires the HTTP routes to their handlers and returns the
-// resulting http.Handler.
-// checkReady verifies the production database is reachable. A nil check
-// leaves readiness unavailable while liveness and API routes still work.
-func NewServer(projects *app.ProjectService, environments *app.EnvironmentService, flags *app.FlagService, checkReady func(context.Context) error) http.Handler {
+// ServerOptions configures readiness and observability.
+type ServerOptions struct {
+	// A nil CheckReady leaves readiness unavailable.
+	CheckReady func(context.Context) error
+	// A nil Logger disables request logging.
+	Logger *slog.Logger
+	// SubscriberOverflows supplies the number of subscribers evicted for a full buffer.
+	SubscriberOverflows func() uint64
+}
+
+// NewServer wires the HTTP routes to their handlers.
+func NewServer(projects *app.ProjectService, environments *app.EnvironmentService, flags *app.FlagService, options ServerOptions) http.Handler {
 	mux := http.NewServeMux()
+	metrics := &serverMetrics{
+		requests:  make(map[string]requestStats),
+		overflows: options.SubscriberOverflows,
+	}
 
 	mux.HandleFunc("GET /healthz", live)
-	mux.HandleFunc("GET /readyz", readiness(checkReady))
+	mux.HandleFunc("GET /readyz", readiness(options.CheckReady))
+	mux.HandleFunc("GET /metrics", metrics.serveMetrics)
 
 	ph := &projectHandler{svc: projects}
 	eh := &environmentHandler{svc: environments}
-	fh := &flagHandler{svc: flags}
+	fh := &flagHandler{svc: flags, metrics: metrics}
 
 	mux.HandleFunc("POST /api/v1/projects", ph.create)
 	mux.HandleFunc("GET /api/v1/projects", ph.list)
@@ -36,5 +49,5 @@ func NewServer(projects *app.ProjectService, environments *app.EnvironmentServic
 	mux.HandleFunc("PATCH /api/v1/flags/{flagID}", fh.update)
 	mux.HandleFunc("DELETE /api/v1/flags/{flagID}", fh.delete)
 
-	return mux
+	return metrics.observe(mux, options.Logger)
 }

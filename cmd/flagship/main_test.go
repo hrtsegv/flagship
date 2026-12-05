@@ -67,7 +67,7 @@ func TestServe_ShutdownClosesActiveSSEStream(t *testing.T) {
 	defer func() { _ = listener.Close() }()
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, listener, httpapi.NewServer(projects, environments, flags, nil), time.Second)
+		done <- serve(ctx, listener, httpapi.NewServer(projects, environments, flags, httpapi.ServerOptions{}), time.Second)
 	}()
 	client := &http.Client{Timeout: 2 * time.Second}
 	resp, err := client.Get("http://" + listener.Addr().String() + "/api/v1/environments/" + env.ID + "/stream")

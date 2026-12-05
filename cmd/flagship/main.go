@@ -80,7 +80,11 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	environmentSvc := app.NewEnvironmentService(environmentRepo, projectRepo)
 	flagSvc := app.NewFlagService(flagRepo, environmentRepo)
 
-	handler := httpapi.NewServer(projectSvc, environmentSvc, flagSvc, pool.Ping)
+	handler := httpapi.NewServer(projectSvc, environmentSvc, flagSvc, httpapi.ServerOptions{
+		CheckReady:          pool.Ping,
+		Logger:              logger,
+		SubscriberOverflows: flagRepo.SubscriberOverflows,
+	})
 
 	listener, err := net.Listen("tcp", cfg.httpAddr)
 	if err != nil {

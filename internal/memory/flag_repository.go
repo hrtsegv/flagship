@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hrtsegv/flagship/internal/domain"
@@ -32,7 +33,11 @@ type FlagRepository struct {
 	configVersions map[string]int                                  // environmentID -> configuration version
 	events         map[string][]domain.ConfigEvent                 // environmentID -> ordered event history
 	subscribers    map[string]map[chan domain.ConfigEvent]struct{} // environmentID -> live subscribers
+	overflows      atomic.Uint64
 }
+
+// SubscriberOverflows reports the number of slow subscribers evicted.
+func (r *FlagRepository) SubscriberOverflows() uint64 { return r.overflows.Load() }
 
 // NewFlagRepository returns an empty FlagRepository.
 func NewFlagRepository() *FlagRepository {
@@ -77,6 +82,7 @@ func (r *FlagRepository) recordEvent(environmentID string, eventType domain.Conf
 		select {
 		case ch <- event:
 		default:
+			r.overflows.Add(1)
 			close(ch)
 			delete(r.subscribers[environmentID], ch)
 		}
@@ -216,7 +222,7 @@ func (r *FlagRepository) eventsSinceLocked(environmentID string, sinceVersion in
 //
 // The caller must call unsubscribe when done to stop leaking the
 // subscription (typically via defer); it's safe to call more than once.
-func (r *FlagRepository) SubscribeFrom(ctx context.Context, environmentID string, sinceVersion int) (events []domain.ConfigEvent, replayable bool, live <-chan domain.ConfigEvent, unsubscribe func()) {
+func (r *FlagRepository) SubscribeFrom(ctx context.Context, environmentID string, sinceVersion int) (events []domain.ConfigEvent, replayable bool, live <-chan domain.ConfigEvent, unsubscribe func(), err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -240,7 +246,7 @@ func (r *FlagRepository) SubscribeFrom(ctx context.Context, environmentID string
 		}
 	}
 
-	return events, replayable, ch, unsubscribe
+	return events, replayable, ch, unsubscribe, nil
 }
 
 // Snapshot returns the current configuration version for environmentID

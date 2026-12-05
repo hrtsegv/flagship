@@ -12,7 +12,17 @@ const maxRequestBodyBytes = 1 << 20
 // decodeRequest accepts one JSON object with known fields. Decode fully
 // before calling a use case so invalid input cannot partially mutate state.
 func decodeRequest[T any](w http.ResponseWriter, r *http.Request, target *T) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
+	// MaxBytesReader uses the server writer to close the connection when a
+	// request exceeds the limit. Keep the wrapper for the response itself.
+	bodyWriter := w
+	for {
+		wrapper, ok := bodyWriter.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			break
+		}
+		bodyWriter = wrapper.Unwrap()
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(bodyWriter, r.Body, maxRequestBodyBytes))
 	decoder.DisallowUnknownFields()
 	var decoded *T
 	err := decoder.Decode(&decoded)

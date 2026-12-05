@@ -93,8 +93,9 @@ fast unit test suite uses, but the server binary requires PostgreSQL):
   and no gap or duplicate at the replay→live handoff
 - Consistent JSON error responses (`404` for missing resources, `409` for
   key conflicts, `400` for validation failures, `413` for oversized bodies)
-- Configurable listening, graceful shutdown, structured lifecycle logs, and
-  `/healthz` and `/readyz` probes; SSE writes have a renewable timeout
+- Configurable listening, graceful shutdown, structured lifecycle and request
+  logs, health probes, and HTTP and SSE metrics. SSE writes have a renewable
+  timeout. See [Observability](#observability).
 
 **Go SDK** (root package, `flagship`) — local, concurrency-safe boolean flag
 evaluation, plus the client-side half of the versioned sync protocol:
@@ -237,6 +238,35 @@ func main() {
 }
 ```
 
+## Observability
+
+`GET /metrics` serves [Prometheus text metrics](https://prometheus.io/docs/instrumenting/exposition_formats/)
+on the same listener as the API. Scrape that path from Prometheus or inspect
+it locally with `curl -fsS http://localhost:8080/metrics`. Keep the listener,
+including metrics and health probes, on the network used by your applications
+and operators.
+
+| Metric | What to look for |
+| --- | --- |
+| `flagship_http_requests_total` | Completed requests grouped by registered route and status. Filter `status=~"5.."` to identify failing endpoints. |
+| `flagship_http_request_duration_seconds_total` | Cumulative request time by the same labels. Divide its rate by the request-count rate to get mean duration. For the stream route this measures session length. |
+| `flagship_sse_active_streams` | Open stream handlers, including streams still replaying. |
+| `flagship_sse_starts_total` | Streams started in `live`, `replay`, or `reset` mode. Rising reset counts indicate clients need full snapshots after missing retained history or requesting a version ahead of the server. |
+| `flagship_sse_setup_errors_total` | Stream setup failures, including replay database errors. Those errors return HTTP 500 before SSE starts. |
+| `flagship_sse_write_errors_total` | Streams ended by a write or flush failure, including disconnects observed during writes. |
+| `flagship_sse_subscriber_overflows_total` | Slow subscribers evicted when their delivery buffers filled. A rejected delivery affects that subscriber, and it can recover by reconnecting. |
+
+The server emits one JSON request log on completion with the route pattern,
+status, and duration. Responses with a 5xx status log at error level. Paths
+with resource IDs, headers, query strings, and bodies are omitted from request
+telemetry. Counters reset when the server process restarts.
+
+For a stale SDK, check its `SyncConfig.OnError` output and the error returned
+by `Sync`. On the server, check `/readyz`, configuration and stream status
+counts, and the SSE setup, reset, and overflow counters. A successful
+configuration fetch or stream write confirms server delivery. The SDK still
+has to validate and install the configuration locally.
+
 ## Architecture
 
 The control plane follows a straightforward layered structure:
@@ -358,9 +388,8 @@ Completion checklist, roughly in order:
 - [x] SDK state validation and bounded, strict JSON mutation requests
 - [x] SDK transport hardening: bounded bootstrap/recovery requests, stalled
   stream detection, and validation/size limits for SSE payloads
-- [ ] Observability: request/error and synchronization metrics, structured
-  request logs, and operator guidance (lifecycle logs and health/readiness
-  checks are implemented)
+- [x] Observability: request/error and synchronization metrics, structured
+  request logs, and operator guidance
 - [ ] Authentication/authorization: protected administration and scoped,
   read-only SDK credentials for configuration fetches and streams
 - [ ] Targeting rules: evaluate against application-supplied attributes such

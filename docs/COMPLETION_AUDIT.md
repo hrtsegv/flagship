@@ -1,7 +1,7 @@
 # Single-instance completion audit
 
-First reviewed on 2026-10-14 against the code and tests. The SDK transport
-entry reflects the subsequent hardening work. The
+First reviewed on 2026-10-14 against the code and tests. This audit also
+covers the SDK transport and observability milestones. The
 [README](../README.md#roadmap) owns milestone order and project scope.
 The supported deployment is one active Go server with PostgreSQL.
 
@@ -17,6 +17,7 @@ The supported deployment is one active Go server with PostgreSQL.
 | SDK transport resilience | Snapshot requests, stream headers, and frame reads have deadlines. Wire payloads are bounded, invalid mutations cannot advance state, and stalled requests recover via retry. |
 | HTTP input handling | All mutation handlers reject unknown fields, extra JSON, null bodies, and bodies over 1 MiB before changing state. Empty flag patches remain valid. |
 | Runtime operation | Configurable listening, bounded HTTP I/O, renewable SSE write deadlines, signal-driven shutdown, lifecycle logs, and liveness/readiness checks are implemented. |
+| Observability | Structured HTTP request logs and Prometheus metrics show request errors, active streams, replay/reset starts, setup/write errors, and subscriber overflows. Replay database failures return an HTTP error before the stream starts. The README documents how to inspect these signals. |
 
 Validation includes normal and race tests with a disposable PostgreSQL 16
 database, vet, formatting, and golangci-lint v2.12.2. Regression tests for
@@ -83,13 +84,7 @@ referential integrity or audit history.
 Acceptance: a user can complete these workflows in a browser, including useful
 validation/error states and credential expiry, with corresponding API tests.
 
-### Operational visibility and release readiness
-
-- Lifecycle logs and probes exist; request/error logs, metrics, and sync/replay/
-  overflow diagnostics still need implementation. Avoid resource IDs and
-  credentials in metric labels; preserve SSE flushing through middleware.
-- Replay database errors currently become `replayable=false`, hiding the cause.
-  Surface repository failures separately from unavailable history.
+### Release readiness
 - Bound startup/database/migration waits and document failed/dirty migration
   recovery. Define supported deployment configuration and a reproducible install.
 - Add upgrade, backup, restore, and incident instructions. Restores must preserve

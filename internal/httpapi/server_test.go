@@ -24,7 +24,7 @@ func newTestServer() http.Handler {
 	environmentSvc := app.NewEnvironmentService(environmentRepo, projectRepo)
 	flagSvc := app.NewFlagService(flagRepo, environmentRepo)
 
-	return NewServer(projectSvc, environmentSvc, flagSvc, nil)
+	return NewServer(projectSvc, environmentSvc, flagSvc, ServerOptions{})
 }
 
 func doRequest(t *testing.T, h http.Handler, method, path string, body any) *httptest.ResponseRecorder {
