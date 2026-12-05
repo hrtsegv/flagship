@@ -27,18 +27,15 @@ A compiled-binary smoke test also verified API writes, persisted configuration
 after a full process restart, clean SIGTERM with an active SSE stream, and
 readiness failure/recovery during a real database pause.
 
+Ordered attribute targeting is implemented in the management API, PostgreSQL,
+snapshot and SSE payloads, and local SDK evaluation. Tests cover rule
+precedence, missing attributes, rule replacement, and durable replay.
+
 ## Remaining implementation gaps
 
-### Targeting and percentage rollouts
+### Percentage rollouts
 
-Domain flags, SQL rows, DTOs, SDK flags, snapshots, and mutation events currently
-carry only a boolean evaluation value. There is no attribute context, rule
-representation, evaluator, or rollout policy.
-
-Define rule ordering, supported attribute types/operators, missing-attribute
-behavior, and the relationship between targeting and the flag's default or
-disabled value. Extend persistence and both sync payloads together. Copy nested
-rule data when constructing snapshots. Percentage rollouts need a documented
+Percentage rollouts need a documented
 stable hash/bucket contract and a caller-supplied subject identifier.
 
 Acceptance: snapshot and event evaluation agree; all evaluation stays local;

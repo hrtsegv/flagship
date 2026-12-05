@@ -124,7 +124,7 @@ evaluation, plus the client-side half of the versioned sync protocol:
 - Sync retries timed-out snapshot requests, stream connections, and stalled
   streams while local reads continue using the last valid snapshot.
 
-**Still to build:** targeting rules, percentage rollouts, audit history and rollback,
+**Still to build:** percentage rollouts, audit history and rollback,
 and a dashboard. See [Roadmap](#roadmap). Multi-instance control-plane operation
 is outside the [project scope](#project-goal-and-scope).
 
@@ -258,6 +258,25 @@ func main() {
 	fmt.Println(client.Bool("does-not-exist", false)) // false (fallback)
 }
 ```
+
+## Targeting rules
+
+A flag's `enabled` value is its default. To enable a feature for the pro plan while keeping it off for other callers, send this JSON in an authenticated flag create or patch request.
+
+```json
+{
+  "enabled": false,
+  "rules": [{"attribute": "plan", "equals": "pro", "enabled": true}]
+}
+```
+
+```go
+enabled := client.BoolWithAttributes("new-checkout", false, map[string]string{"plan": "pro"})
+```
+
+Rules run locally in array order. The first exact, case-sensitive string match supplies the result. A missing attribute skips that rule. An explicitly supplied empty string can match an empty `equals` value. When no rule matches, the SDK returns the flag's configured default. An unknown flag or missing snapshot returns the caller's fallback.
+
+Patching with `rules` replaces the full list. Omit the field to preserve it or send `"rules":[]` to clear it. To turn a feature off for everyone, clear its rules and set `enabled` to false in the same patch. Existing `Bool` calls and older SDK versions use the configured default. Upgrade SDKs and pass attributes wherever targeting should apply.
 
 ## Access control
 
@@ -443,7 +462,7 @@ Completion checklist, roughly in order:
   request logs, and operator guidance
 - [x] Authentication/authorization: protected administration and scoped,
   read-only SDK credentials for configuration fetches and streams
-- [ ] Targeting rules: evaluate against application-supplied attributes such
+- [x] Targeting rules: evaluate against application-supplied attributes such
   as country or plan, with explicit rule ordering and fallback semantics
 - [ ] Deterministic percentage rollouts using stable subject identifiers
 - [ ] Durable audit history, separate from the bounded sync event log, and

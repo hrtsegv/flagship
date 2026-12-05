@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hrtsegv/flagship/internal/domain"
+	"github.com/hrtsegv/flagship/targeting"
 )
 
 // maxRetainedEventsPerEnvironment caps each environment's event history,
@@ -71,9 +72,9 @@ func (r *FlagRepository) Create(ctx context.Context, flag domain.Flag) (domain.F
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	_, err = tx.Exec(ctx, `
-		INSERT INTO flags (id, environment_id, key, name, description, enabled, version, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		flag.ID, flag.EnvironmentID, flag.Key, flag.Name, flag.Description, flag.Enabled, flag.Version, flag.CreatedAt, flag.UpdatedAt)
+		INSERT INTO flags (id, environment_id, key, name, description, enabled, version, created_at, updated_at, rules)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		flag.ID, flag.EnvironmentID, flag.Key, flag.Name, flag.Description, flag.Enabled, flag.Version, flag.CreatedAt, flag.UpdatedAt, flag.Rules)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return domain.Flag{}, fmt.Errorf("%w: flag key %q", domain.ErrDuplicateKey, flag.Key)
@@ -81,7 +82,7 @@ func (r *FlagRepository) Create(ctx context.Context, flag domain.Flag) (domain.F
 		return domain.Flag{}, fmt.Errorf("postgres: create flag: %w", err)
 	}
 
-	event, err := recordMutation(ctx, tx, flag.EnvironmentID, domain.ConfigEventFlagCreated, flag.Key, flag.Enabled)
+	event, err := recordMutation(ctx, tx, flag.EnvironmentID, domain.ConfigEventFlagCreated, flag.Key, flag.Enabled, flag.Rules)
 	if err != nil {
 		return domain.Flag{}, err
 	}
@@ -98,7 +99,7 @@ func (r *FlagRepository) Create(ctx context.Context, flag domain.Flag) (domain.F
 // by creation time.
 func (r *FlagRepository) ListByEnvironment(ctx context.Context, environmentID string) ([]domain.Flag, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT id, environment_id, key, name, description, enabled, version, created_at, updated_at
+		SELECT id, environment_id, key, name, description, enabled, version, created_at, updated_at, rules
 		FROM flags
 		WHERE environment_id = $1
 		ORDER BY created_at`, environmentID)
@@ -125,7 +126,7 @@ func (r *FlagRepository) ListByEnvironment(ctx context.Context, environmentID st
 // does not exist.
 func (r *FlagRepository) GetByID(ctx context.Context, id string) (domain.Flag, error) {
 	row := r.pool.QueryRow(ctx, `
-		SELECT id, environment_id, key, name, description, enabled, version, created_at, updated_at
+		SELECT id, environment_id, key, name, description, enabled, version, created_at, updated_at, rules
 		FROM flags
 		WHERE id = $1`, id)
 
@@ -158,7 +159,7 @@ func (r *FlagRepository) Update(ctx context.Context, id string, patch domain.Fla
 	// against the same database, and without the row lock two of those
 	// could both read version N and both write N+1, losing an increment.
 	f, err := scanFlag(tx.QueryRow(ctx, `
-		SELECT id, environment_id, key, name, description, enabled, version, created_at, updated_at
+		SELECT id, environment_id, key, name, description, enabled, version, created_at, updated_at, rules
 		FROM flags
 		WHERE id = $1
 		FOR UPDATE`, id))
@@ -173,9 +174,9 @@ func (r *FlagRepository) Update(ctx context.Context, id string, patch domain.Fla
 
 	_, err = tx.Exec(ctx, `
 		UPDATE flags
-		SET name = $1, description = $2, enabled = $3, version = $4, updated_at = $5
+		SET name = $1, description = $2, enabled = $3, version = $4, updated_at = $5, rules = $7
 		WHERE id = $6`,
-		f.Name, f.Description, f.Enabled, f.Version, f.UpdatedAt, f.ID)
+		f.Name, f.Description, f.Enabled, f.Version, f.UpdatedAt, f.ID, f.Rules)
 	if err != nil {
 		return domain.Flag{}, fmt.Errorf("postgres: update flag: %w", err)
 	}
@@ -184,7 +185,7 @@ func (r *FlagRepository) Update(ctx context.Context, id string, patch domain.Fla
 	// doesn't evaluate (name, description): the version bumped regardless,
 	// and skipping the event would leave SDKs unable to reach that version
 	// without a full snapshot.
-	event, err := recordMutation(ctx, tx, f.EnvironmentID, domain.ConfigEventFlagUpdated, f.Key, f.Enabled)
+	event, err := recordMutation(ctx, tx, f.EnvironmentID, domain.ConfigEventFlagUpdated, f.Key, f.Enabled, f.Rules)
 	if err != nil {
 		return domain.Flag{}, err
 	}
@@ -230,7 +231,7 @@ func (r *FlagRepository) Delete(ctx context.Context, id string) error {
 		return fmt.Errorf("postgres: delete flag: %w", err)
 	}
 
-	event, err := recordMutation(ctx, tx, environmentID, domain.ConfigEventFlagDeleted, key, false)
+	event, err := recordMutation(ctx, tx, environmentID, domain.ConfigEventFlagDeleted, key, false, targeting.Rules{})
 	if err != nil {
 		return err
 	}
@@ -262,7 +263,7 @@ func (r *FlagRepository) Snapshot(ctx context.Context, environmentID string) (ve
 	}
 
 	rows, err := tx.Query(ctx, `
-		SELECT id, environment_id, key, name, description, enabled, version, created_at, updated_at
+		SELECT id, environment_id, key, name, description, enabled, version, created_at, updated_at, rules
 		FROM flags
 		WHERE environment_id = $1
 		ORDER BY created_at`, environmentID)
@@ -353,7 +354,7 @@ func (r *FlagRepository) eventsSince(ctx context.Context, environmentID string, 
 	}
 
 	rows, err := r.pool.Query(ctx, `
-		SELECT environment_id, version, type, flag_key, enabled
+		SELECT environment_id, version, type, flag_key, enabled, rules
 		FROM config_events
 		WHERE environment_id = $1 AND version > $2
 		ORDER BY version`, environmentID, sinceVersion)
@@ -365,7 +366,7 @@ func (r *FlagRepository) eventsSince(ctx context.Context, environmentID string, 
 	out := make([]domain.ConfigEvent, 0, current-sinceVersion)
 	for rows.Next() {
 		var e domain.ConfigEvent
-		if err := rows.Scan(&e.EnvironmentID, &e.Version, &e.Type, &e.FlagKey, &e.Enabled); err != nil {
+		if err := rows.Scan(&e.EnvironmentID, &e.Version, &e.Type, &e.FlagKey, &e.Enabled, &e.Rules); err != nil {
 			return nil, false, fmt.Errorf("postgres: scan replay event: %w", err)
 		}
 		out = append(out, e)
@@ -398,7 +399,7 @@ func (r *FlagRepository) publishLocked(event domain.ConfigEvent) {
 // the matching event, and trims history past the retention cap — all
 // within tx, so a reader can never observe a version whose event is
 // missing (or vice versa).
-func recordMutation(ctx context.Context, tx pgx.Tx, environmentID string, eventType domain.ConfigEventType, flagKey string, enabled bool) (domain.ConfigEvent, error) {
+func recordMutation(ctx context.Context, tx pgx.Tx, environmentID string, eventType domain.ConfigEventType, flagKey string, enabled bool, rules targeting.Rules) (domain.ConfigEvent, error) {
 	var version int
 	err := tx.QueryRow(ctx, `
 		UPDATE environments SET config_version = config_version + 1
@@ -409,9 +410,9 @@ func recordMutation(ctx context.Context, tx pgx.Tx, environmentID string, eventT
 	}
 
 	_, err = tx.Exec(ctx, `
-		INSERT INTO config_events (environment_id, version, type, flag_key, enabled, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6)`,
-		environmentID, version, eventType, flagKey, enabled, time.Now().UTC())
+		INSERT INTO config_events (environment_id, version, type, flag_key, enabled, created_at, rules)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		environmentID, version, eventType, flagKey, enabled, time.Now().UTC(), rules)
 	if err != nil {
 		return domain.ConfigEvent{}, fmt.Errorf("postgres: record config event: %w", err)
 	}
@@ -430,11 +431,12 @@ func recordMutation(ctx context.Context, tx pgx.Tx, environmentID string, eventT
 		Type:          eventType,
 		FlagKey:       flagKey,
 		Enabled:       enabled,
+		Rules:         rules,
 	}, nil
 }
 
 func scanFlag(row rowScanner) (domain.Flag, error) {
 	var f domain.Flag
-	err := row.Scan(&f.ID, &f.EnvironmentID, &f.Key, &f.Name, &f.Description, &f.Enabled, &f.Version, &f.CreatedAt, &f.UpdatedAt)
+	err := row.Scan(&f.ID, &f.EnvironmentID, &f.Key, &f.Name, &f.Description, &f.Enabled, &f.Version, &f.CreatedAt, &f.UpdatedAt, &f.Rules)
 	return f, err
 }

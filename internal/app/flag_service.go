@@ -7,6 +7,7 @@ import (
 
 	"github.com/hrtsegv/flagship/internal/domain"
 	"github.com/hrtsegv/flagship/internal/idgen"
+	"github.com/hrtsegv/flagship/targeting"
 )
 
 // FlagService implements flag use cases.
@@ -26,6 +27,7 @@ type CreateFlagInput struct {
 	Key         string
 	Name        string
 	Description string
+	Rules       targeting.Rules
 	Enabled     bool
 }
 
@@ -54,6 +56,7 @@ func (s *FlagService) Create(ctx context.Context, environmentID string, input Cr
 		Name:          name,
 		Description:   strings.TrimSpace(input.Description),
 		Enabled:       input.Enabled,
+		Rules:         input.Rules,
 		Version:       1,
 		CreatedAt:     now,
 		UpdatedAt:     now,

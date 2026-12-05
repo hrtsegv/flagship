@@ -1,6 +1,10 @@
 package domain
 
-import "time"
+import (
+	"time"
+
+	"github.com/hrtsegv/flagship/targeting"
+)
 
 // Flag is a boolean, named runtime decision that belongs to exactly one
 // environment. It is uniquely identified by EnvironmentID + Key.
@@ -10,6 +14,7 @@ type Flag struct {
 	Key           string
 	Name          string
 	Description   string
+	Rules         targeting.Rules
 	Enabled       bool
 	Version       int
 	CreatedAt     time.Time
@@ -21,6 +26,7 @@ type Flag struct {
 type FlagPatch struct {
 	Name        *string
 	Description *string
+	Rules       *targeting.Rules
 	Enabled     *bool
 }
 
@@ -37,6 +43,9 @@ func (f *Flag) Apply(patch FlagPatch, now time.Time) {
 	}
 	if patch.Enabled != nil {
 		f.Enabled = *patch.Enabled
+	}
+	if patch.Rules != nil {
+		f.Rules = *patch.Rules
 	}
 	f.Version++
 	f.UpdatedAt = now

@@ -40,6 +40,7 @@ func (h *flagHandler) create(w http.ResponseWriter, r *http.Request) {
 		Name:        req.Name,
 		Description: req.Description,
 		Enabled:     req.Enabled,
+		Rules:       req.Rules,
 	})
 	if err != nil {
 		writeError(w, err)
@@ -263,6 +264,7 @@ func (h *flagHandler) update(w http.ResponseWriter, r *http.Request) {
 		Name:        req.Name,
 		Description: req.Description,
 		Enabled:     req.Enabled,
+		Rules:       req.Rules,
 	})
 	if err != nil {
 		writeError(w, err)

@@ -1,5 +1,7 @@
 package domain
 
+import "github.com/hrtsegv/flagship/targeting"
+
 // ConfigEventType identifies what kind of change a ConfigEvent represents.
 type ConfigEventType string
 
@@ -22,5 +24,6 @@ type ConfigEvent struct {
 	Version       int
 	Type          ConfigEventType
 	FlagKey       string
+	Rules         targeting.Rules
 	Enabled       bool // meaningful for created/updated events only
 }

@@ -120,6 +120,14 @@ the same version/event/subscription contracts using an `RWMutex`, maps, and
 channels. Its snapshot captures version and flags under one read lock. When
 changing repository contracts, update both implementations and their tests.
 
+Ordered string-equality rules live in the public `targeting` package. Its
+constructor copies the input slice and exposes immutable rule data to
+repositories and SDK snapshots. Migration 0003 stores the full ordered array
+in both `flags.rules` and `config_events.rules`. Existing rows default to
+empty arrays. Create and update events carry the complete new rule set,
+including on metadata-only patches. An omitted rules field in a snapshot or
+event means an empty list. See [Targeting rules](../README.md#targeting-rules).
+
 ## HTTP and wire contract
 
 Routes are registered explicitly with method-aware `http.ServeMux` patterns in
@@ -276,7 +284,7 @@ Checks are formatting, vet, lint, build, tests, and race tests.
   SIGINT/SIGTERM cancels request contexts, including SSE, and initiates bounded
   shutdown before the database pool closes. Header/read/write/idle timeouts are
   5/15/30/60 seconds. SSE renews its 30-second write deadline per frame.
-- Targeting/rollouts and release operations remain roadmap
+- Percentage rollouts and release operations remain roadmap
   work; consult the README for the current list before assuming they exist.
 - `UpdateSnapshot` rejects a different environment once the client is configured.
   `ApplyEvent` checks the environment before the version, and rejects unsupported

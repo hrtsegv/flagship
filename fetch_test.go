@@ -18,6 +18,7 @@ import (
 
 func TestFetchSnapshot_RejectsIncompleteOrInvalidState(t *testing.T) {
 	for _, payload := range []string{
+		`{"version":1,"environment":"production","flags":[{"key":"a","enabled":true,"rules":[{"attribute":"plan","equals":"pro"}]}]}`,
 		`{"version":-1,"environment":"production","flags":[]}`,
 		`{"version":1,"environment":"","flags":[]}`,
 		`{"environment":"production","flags":[]}`,

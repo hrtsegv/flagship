@@ -1,5 +1,7 @@
 package flagship
 
+import "github.com/hrtsegv/flagship/targeting"
+
 // ConfigEventType identifies what kind of change a ConfigEvent represents.
 type ConfigEventType string
 
@@ -20,5 +22,6 @@ type ConfigEvent struct {
 	Version     int    // the version applying this event produces
 	Type        ConfigEventType
 	FlagKey     string
+	Rules       targeting.Rules
 	Enabled     bool // meaningful for EventFlagCreated/EventFlagUpdated only
 }

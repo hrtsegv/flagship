@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hrtsegv/flagship/internal/domain"
+	"github.com/hrtsegv/flagship/targeting"
 )
 
 // maxRetainedEventsPerEnvironment caps each environment's event history.
@@ -61,7 +62,7 @@ func flagKeyIndex(environmentID, key string) string {
 // version, and notifying subscribers are deliberately one indivisible
 // step, so no observer can ever see a version whose event is missing (or
 // vice versa). A subscriber receives each event or is disconnected on overflow.
-func (r *FlagRepository) recordEvent(environmentID string, eventType domain.ConfigEventType, flagKey string, enabled bool) {
+func (r *FlagRepository) recordEvent(environmentID string, eventType domain.ConfigEventType, flagKey string, enabled bool, rules targeting.Rules) {
 	r.configVersions[environmentID]++
 
 	event := domain.ConfigEvent{
@@ -70,6 +71,7 @@ func (r *FlagRepository) recordEvent(environmentID string, eventType domain.Conf
 		Type:          eventType,
 		FlagKey:       flagKey,
 		Enabled:       enabled,
+		Rules:         rules,
 	}
 
 	events := append(r.events[environmentID], event)
@@ -105,7 +107,7 @@ func (r *FlagRepository) Create(ctx context.Context, flag domain.Flag) (domain.F
 
 	r.byID[flag.ID] = flag
 	r.keys[index] = struct{}{}
-	r.recordEvent(flag.EnvironmentID, domain.ConfigEventFlagCreated, flag.Key, flag.Enabled)
+	r.recordEvent(flag.EnvironmentID, domain.ConfigEventFlagCreated, flag.Key, flag.Enabled, flag.Rules)
 	return flag, nil
 }
 
@@ -157,7 +159,7 @@ func (r *FlagRepository) Update(ctx context.Context, id string, patch domain.Fla
 	// doesn't evaluate (name, description): the version bumped regardless,
 	// and skipping the event would leave SDKs unable to reach that version
 	// without a full snapshot.
-	r.recordEvent(f.EnvironmentID, domain.ConfigEventFlagUpdated, f.Key, f.Enabled)
+	r.recordEvent(f.EnvironmentID, domain.ConfigEventFlagUpdated, f.Key, f.Enabled, f.Rules)
 	return f, nil
 }
 
@@ -176,7 +178,7 @@ func (r *FlagRepository) Delete(ctx context.Context, id string) error {
 
 	delete(r.byID, id)
 	delete(r.keys, flagKeyIndex(f.EnvironmentID, f.Key))
-	r.recordEvent(f.EnvironmentID, domain.ConfigEventFlagDeleted, f.Key, false)
+	r.recordEvent(f.EnvironmentID, domain.ConfigEventFlagDeleted, f.Key, false, targeting.Rules{})
 	return nil
 }
 

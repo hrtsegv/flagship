@@ -55,11 +55,16 @@ func NewClient(snapshot *Snapshot) *Client {
 // returned. Otherwise, or if the client has no snapshot at all,
 // defaultValue is returned. defaultValue is never ignored.
 func (c *Client) Bool(key string, defaultValue bool) bool {
+	return c.BoolWithAttributes(key, defaultValue, nil)
+}
+
+// BoolWithAttributes evaluates ordered string targeting rules using a local snapshot.
+func (c *Client) BoolWithAttributes(key string, defaultValue bool, attributes map[string]string) bool {
 	snapshot := c.snapshot.Load()
 	if snapshot == nil {
 		return defaultValue
 	}
-	if enabled, ok := snapshot.flag(key); ok {
+	if enabled, ok := snapshot.flag(key, attributes); ok {
 		return enabled
 	}
 	return defaultValue

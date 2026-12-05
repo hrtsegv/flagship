@@ -261,11 +261,12 @@ func connectAndStream(ctx context.Context, client *Client, cfg SyncConfig, strea
 // The two aren't the same Go type on purpose: this is the wire contract as
 // the SDK understands it, independent of the control plane's implementation.
 type configEventPayload struct {
-	Environment string `json:"environment"`
-	Version     *int   `json:"version"`
-	Type        string `json:"type"`
-	FlagKey     string `json:"flag_key"`
-	Enabled     *bool  `json:"enabled"`
+	Rules       json.RawMessage `json:"rules"`
+	Environment string          `json:"environment"`
+	Version     *int            `json:"version"`
+	Type        string          `json:"type"`
+	FlagKey     string          `json:"flag_key"`
+	Enabled     *bool           `json:"enabled"`
 }
 
 func (p configEventPayload) mutation() (ConfigEvent, error) {
@@ -278,6 +279,11 @@ func (p configEventPayload) mutation() (ConfigEvent, error) {
 		Version:     *p.Version,
 		Type:        eventType,
 		FlagKey:     p.FlagKey,
+	}
+	if len(p.Rules) > 0 {
+		if err := json.Unmarshal(p.Rules, &event.Rules); err != nil {
+			return ConfigEvent{}, ErrInvalidEvent
+		}
 	}
 	if p.Enabled != nil {
 		event.Enabled = *p.Enabled
