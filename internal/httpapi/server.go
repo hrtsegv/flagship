@@ -30,6 +30,7 @@ func NewServer(projects *app.ProjectService, environments *app.EnvironmentServic
 	mux.HandleFunc("GET /healthz", live)
 	mux.HandleFunc("GET /readyz", readiness(options.CheckReady))
 	mux.HandleFunc("GET /metrics", metrics.serveMetrics)
+	registerDashboard(mux)
 
 	ph := &projectHandler{svc: projects}
 	eh := &environmentHandler{svc: environments}

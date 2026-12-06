@@ -124,7 +124,7 @@ evaluation, plus the client-side half of the versioned sync protocol:
 - Sync retries timed-out snapshot requests, stream connections, and stalled
   streams while local reads continue using the last valid snapshot.
 
-**Still to build:** dashboard, management lifecycle, and release readiness. See [Roadmap](#roadmap). Multi-instance control-plane operation
+**Still to build:** project and environment lifecycle management and release readiness. See [Roadmap](#roadmap). Multi-instance control-plane operation
 is outside the [project scope](#project-goal-and-scope).
 
 ## Quick start
@@ -132,6 +132,10 @@ is outside the [project scope](#project-goal-and-scope).
 The server requires PostgreSQL and an administrator bearer token. Set
 `DATABASE_URL` and generate a random 32-byte secret encoded as 64 hexadecimal
 characters. Pending schema migrations run on startup.
+
+After starting the server, open [the admin console](http://localhost:8080/dashboard/)
+and sign in with `FLAGSHIP_ADMIN_TOKEN`. The console is shipped in the Go
+binary and talks to the API on the same origin.
 
 ```bash
 export DATABASE_URL=postgres://user:pass@localhost:5432/flagship?sslmode=disable
@@ -290,6 +294,19 @@ A matching targeting rule wins. Otherwise, a configured rollout returns true for
 The API accepts integers from 0 through 100. On a patch, omit `rollout_percent` to preserve the setting or send `null` to clear it. A configured 0% disables participation even when the flag default is true. At 100%, every identified subject participates unless a targeting rule overrides it.
 
 **Bucket calculation.** Hash the ASCII prefix `flagship.rollout.v1` followed by a NUL byte with SHA-256, then feed the environment key, flag key, and subject ID into the same hash in that order. Encode each string as its eight-byte unsigned big-endian byte length followed by its UTF-8 bytes, without normalization. Interpret the first eight digest bytes as an unsigned big-endian integer and take its remainder modulo 100. For environment `production` and flag `target`, subject `bob` is in bucket 27 and starts participating at 28%.
+
+## Admin console
+
+Open `/dashboard/` on the Flagship server. The console uses the operator
+credential and keeps it in memory for the current page. Reloading or signing
+out clears it. Serve the console over HTTPS when accessing it remotely.
+
+- Create projects and environments and switch between them in the sidebar.
+- Search, create, edit, and delete flags. Edit ordered targeting rules and
+  rollout percentages in the flag editor.
+- Inspect before and after states in Change history. Look up a deleted flag
+  by ID, or use the history view opened immediately after deletion.
+- Issue and revoke scoped SDK tokens. Copy the token from the issuance dialog.
 
 ## Flag history and rollback
 
@@ -503,8 +520,10 @@ Completion checklist, roughly in order:
 - [x] Deterministic percentage rollouts using stable subject identifiers
 - [x] Durable audit history, separate from the bounded sync event log, and
   rollback that creates a new configuration version
-- [ ] Dashboard for managing projects, environments, flags, targeting,
-  rollouts, and change history through the authenticated API
+- [x] Dashboard for creating and browsing projects and environments, managing
+  flags, targeting, rollouts, SDK tokens, and change history
+- [ ] Project and environment lifecycle management, including metadata edits
+  and archival
 - [ ] Release readiness: deployment and upgrade instructions, backup/restore
   verification, full workflow tests, and documented single-instance capacity
 
@@ -521,6 +540,7 @@ internal/postgres/  PostgreSQL repositories, schema migrations
 internal/memory/    in-memory repositories (used by the fast test suite)
 internal/app/       use cases / services
 internal/httpapi/   HTTP handlers, routing, JSON (de)serialization
+  dashboard/        embedded admin console
 internal/idgen/     ID generation
 client.go           SDK: Client, Bool(), ApplyEvent()
 snapshot.go         SDK: Snapshot, Flag

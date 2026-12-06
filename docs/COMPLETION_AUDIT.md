@@ -44,20 +44,23 @@ and publishes an ordinary SDK event. Tests cover history after replay
 trimming and repository restart, restoration of deleted flags, key reuse
 conflicts, forced audit insert failure, and an already connected SDK.
 
+The embedded admin console uses the operator credential with the existing API.
+It supports project and environment creation and navigation, flag editing,
+ordered targeting, rollouts, history and rollback, and SDK token management.
+The dashboard route test verifies asset serving and API authorization. A
+desktop and mobile Chrome smoke test against PostgreSQL 16 exercised the
+admin workflow, including rule ordering, rollback, and token rejection.
+
 ## Remaining implementation gaps
 
-### Dashboard and management lifecycle
+### Project and environment lifecycle
 
-There is no frontend or static asset serving. Build the dashboard into the
-single-server deployment and use the authenticated API for project/environment
-navigation, flag changes, targeting, rollouts, and history/rollback.
-Dashboard login must use the same authorization rules.
 Projects and environments currently support creation/listing only; define and
 implement their metadata-editing and archival/deletion policy without losing
 referential integrity or audit history.
 
-Acceptance: a user can complete these workflows in a browser, including useful
-validation/error states and credential expiry, with corresponding API tests.
+Acceptance: an operator can update metadata and archive resources through the
+API and dashboard, with tests for scope, failures, and retained history.
 
 ### Release readiness
 - Bound startup/database/migration waits and document failed/dirty migration

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Flagship · Admin console</title>
+  <link rel="stylesheet" href="/dashboard/app.css">
+  <script defer src="/dashboard/app.js"></script>
+</head>
+<body>
+  <section id="login" class="login" aria-labelledby="login-title">
+    <div class="login-cover">
+      <div class="wordmark"><span class="brand-mark" aria-hidden="true"></span>Flagship</div>
+      <div class="login-cover-copy">
+        <p class="eyebrow">Self-hosted control plane</p>
+        <p class="cover-title">Feature flag<br>administration</p>
+      </div>
+    </div>
+    <div class="login-panel">
+      <form id="login-form" class="login-form">
+        <p class="eyebrow">Admin console</p>
+        <h1 id="login-title">Sign in</h1>
+        <p class="muted">Use the operator token configured on this server.</p>
+        <label for="token">Operator token</label>
+        <input id="token" type="password" required autocomplete="current-password" spellcheck="false" placeholder="Enter your token">
+        <p class="form-error" id="login-error" role="alert" hidden></p>
+        <button class="button primary" type="submit">Open console <span aria-hidden="true">↗</span></button>
+        <small class="muted">Your token stays in this tab until you sign out or reload.</small>
+      </form>
+    </div>
+  </section>
+
+  <div id="console" class="shell" hidden>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <aside class="sidebar" aria-label="Workspace">
+      <div class="wordmark"><span class="brand-mark" aria-hidden="true"></span>Flagship</div>
+      <div class="sidebar-content">
+        <div class="sidebar-heading"><label for="project">Project</label><button class="icon-button" id="new-project" type="button" aria-label="New project" title="New project">+</button></div>
+        <select id="project"></select>
+        <div class="sidebar-heading"><label id="env-label">Environments</label><button class="icon-button" id="new-environment" type="button" aria-label="New environment" title="New environment">+</button></div>
+        <nav id="environments" aria-labelledby="env-label"></nav>
+        <nav class="pages" aria-label="Manage">
+          <button class="nav-button" data-page="flags" type="button"><span class="nav-icon" aria-hidden="true">⚑</span> Feature flags</button>
+          <button class="nav-button" data-page="history" type="button"><span class="nav-icon" aria-hidden="true">◷</span> Change history</button>
+          <button class="nav-button" data-page="tokens" type="button"><span class="nav-icon" aria-hidden="true">⌑</span> SDK tokens</button>
+        </nav>
+      </div>
+      <div class="operator">
+        <span class="avatar" aria-hidden="true">O</span>
+        <div><strong>Operator</strong><small>Administrator</small></div>
+        <button type="button" class="icon-button" id="logout" aria-label="Sign out" title="Sign out">↗</button>
+      </div>
+    </aside>
+
+    <main id="main" tabindex="-1">
+      <header class="topbar">
+        <div class="breadcrumb"><span id="project-name">Workspace</span><span class="slash" aria-hidden="true">/</span><strong id="environment-name">Overview</strong></div>
+        <button type="button" class="button quiet" id="refresh"><span aria-hidden="true">↻</span> Refresh</button>
+      </header>
+      <div class="content">
+        <section class="hero">
+          <div class="hero-content">
+            <p class="eyebrow hero-context" id="hero-context">Workspace</p>
+            <h1 id="page-title">Feature flags</h1>
+            <p id="page-description">Manage flag defaults, targeting rules, and gradual releases.</p>
+          </div>
+        </section>
+        <div id="notice" class="notice" role="status" hidden></div>
+        <div id="load-error" class="notice error" role="alert" hidden></div>
+        <section id="page" aria-label="Workspace data" aria-busy="true"></section>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div class="dialog-header">
+      <h2 id="dialog-title"></h2>
+      <button type="button" id="close-dialog" class="icon-button" aria-label="Close dialog">×</button>
+    </div>
+    <div id="dialog-body"></div>
+  </dialog>
+</body>
+</html>

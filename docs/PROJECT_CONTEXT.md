@@ -28,8 +28,8 @@ notes below remain a baseline, not a claim that those capabilities exist.
   SDK production files use the standard library.
 - The root package is the public SDK. The control plane lives in `internal/`
   and is assembled by [cmd/flagship/main.go](../cmd/flagship/main.go).
-- There is no frontend, generated API client, Makefile, or container/Compose
-  configuration at this revision. The runnable demo is [example/main.go](../example/main.go).
+- The embedded [admin console](../internal/httpapi/dashboard/index.html)
+  ships in the Go binary. The runnable SDK demo is [example/main.go](../example/main.go).
 - The implemented feature set is projects, environments, boolean flags,
   durable configuration snapshots/events, and resumable SSE synchronization.
   The README tracks planned capabilities.
@@ -162,6 +162,12 @@ repository, and serializes stream registration with revocation. After
 revocation, new requests fail authorization, and authenticated stream handlers
 have their contexts canceled. `SyncConfig.Token` and `FetchSnapshotWithToken`
 attach credentials and disable redirects for authenticated requests.
+
+The root route redirects to `/dashboard/`. Go embeds the console and its
+assets, which make same-origin requests to the operator API. The operator
+token lives in page memory and is cleared on sign-out or a 401 response.
+The asset routes use a content security policy that restricts scripts, styles,
+images, and API requests to the same origin and disallows framing.
 
 The operational routes `GET /healthz`, `GET /readyz`, and `GET /metrics` are
 outside that prefix.
