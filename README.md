@@ -124,8 +124,7 @@ evaluation, plus the client-side half of the versioned sync protocol:
 - Sync retries timed-out snapshot requests, stream connections, and stalled
   streams while local reads continue using the last valid snapshot.
 
-**Still to build:** percentage rollouts, audit history and rollback,
-and a dashboard. See [Roadmap](#roadmap). Multi-instance control-plane operation
+**Still to build:** audit history, rollback, and a dashboard. See [Roadmap](#roadmap). Multi-instance control-plane operation
 is outside the [project scope](#project-goal-and-scope).
 
 ## Quick start
@@ -274,9 +273,23 @@ A flag's `enabled` value is its default. To enable a feature for the pro plan wh
 enabled := client.BoolWithAttributes("new-checkout", false, map[string]string{"plan": "pro"})
 ```
 
-Rules run locally in array order. The first exact, case-sensitive string match supplies the result. A missing attribute skips that rule. An explicitly supplied empty string can match an empty `equals` value. When no rule matches, the SDK returns the flag's configured default. An unknown flag or missing snapshot returns the caller's fallback.
+Rules run locally in array order. The first exact, case-sensitive string match supplies the result. A missing attribute skips that rule. An explicitly supplied empty string can match an empty `equals` value. When no rule matches, a caller with a subject ID can participate in a percentage rollout. Other calls return the flag’s configured default. An unknown flag or missing snapshot returns the caller's fallback.
 
-Patching with `rules` replaces the full list. Omit the field to preserve it or send `"rules":[]` to clear it. To turn a feature off for everyone, clear its rules and set `enabled` to false in the same patch. Existing `Bool` calls and older SDK versions use the configured default. Upgrade SDKs and pass attributes wherever targeting should apply.
+Patching with `rules` replaces the full list. Omit the field to preserve it or send `"rules":[]` to clear it. To turn a feature off for everyone, patch the flag with `{"rules":[],"rollout_percent":null,"enabled":false}`.
+
+## Percentage rollouts
+
+Set `{"rollout_percent":25}` in a flag patch to enable the feature for approximately 25% of identified subjects. Pass a stable identifier such as an account ID to the Go SDK. The SDK evaluates it locally.
+
+```go
+enabled := client.BoolForSubject("new-checkout", false, accountID, attributes)
+```
+
+A matching targeting rule wins. Otherwise, a configured rollout returns true for subjects whose bucket is below the percentage and false for the rest. Increasing the percentage keeps existing participants enabled. With an empty subject ID or an unset rollout, the SDK uses the flag’s `enabled` value. A missing flag or snapshot uses the caller’s fallback. `Bool` and `BoolWithAttributes` supply no subject ID.
+
+The API accepts integers from 0 through 100. On a patch, omit `rollout_percent` to preserve the setting or send `null` to clear it. A configured 0% disables participation even when the flag default is true. At 100%, every identified subject participates unless a targeting rule overrides it.
+
+**Bucket calculation.** Hash the ASCII prefix `flagship.rollout.v1` followed by a NUL byte with SHA-256, then feed the environment key, flag key, and subject ID into the same hash in that order. Encode each string as its eight-byte unsigned big-endian byte length followed by its UTF-8 bytes, without normalization. Interpret the first eight digest bytes as an unsigned big-endian integer and take its remainder modulo 100. For environment `production` and flag `target`, subject `bob` is in bucket 27 and starts participating at 28%.
 
 ## Access control
 
@@ -464,7 +477,7 @@ Completion checklist, roughly in order:
   read-only SDK credentials for configuration fetches and streams
 - [x] Targeting rules: evaluate against application-supplied attributes such
   as country or plan, with explicit rule ordering and fallback semantics
-- [ ] Deterministic percentage rollouts using stable subject identifiers
+- [x] Deterministic percentage rollouts using stable subject identifiers
 - [ ] Durable audit history, separate from the bounded sync event log, and
   rollback that creates a new configuration version
 - [ ] Dashboard for managing projects, environments, flags, targeting,

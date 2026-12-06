@@ -46,14 +46,22 @@ func validatedRules(ordered []Rule) (Rules, error) {
 
 // Evaluate returns the first matching rule's result or the configured default.
 func (rules Rules) Evaluate(attributes map[string]string, enabled bool) bool {
+	if result, ok := rules.Match(attributes); ok {
+		return result
+	}
+	return enabled
+}
+
+// Match returns the first matching result and whether any rule matched.
+func (rules Rules) Match(attributes map[string]string) (bool, bool) {
 	if rules.ordered != nil && len(attributes) != 0 {
 		for _, rule := range *rules.ordered {
 			if value, present := attributes[rule.Attribute]; present && value == rule.Equals {
-				return rule.Enabled
+				return rule.Enabled, true
 			}
 		}
 	}
-	return enabled
+	return false, false
 }
 
 func (rules Rules) MarshalJSON() ([]byte, error) {

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/hrtsegv/flagship/internal/domain"
@@ -59,31 +60,34 @@ func toEnvironmentResponse(e domain.Environment) environmentResponse {
 }
 
 type createFlagRequest struct {
-	Key         string          `json:"key"`
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Rules       targeting.Rules `json:"rules,omitzero"`
-	Enabled     bool            `json:"enabled"`
+	Key         string            `json:"key"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	Rules       targeting.Rules   `json:"rules,omitzero"`
+	Rollout     targeting.Rollout `json:"rollout_percent,omitzero"`
+	Enabled     bool              `json:"enabled"`
 }
 
 type updateFlagRequest struct {
 	Name        *string          `json:"name"`
 	Description *string          `json:"description"`
 	Rules       *targeting.Rules `json:"rules,omitempty"`
+	Rollout     json.RawMessage  `json:"rollout_percent,omitempty"`
 	Enabled     *bool            `json:"enabled"`
 }
 
 type flagResponse struct {
-	ID            string          `json:"id"`
-	EnvironmentID string          `json:"environment_id"`
-	Key           string          `json:"key"`
-	Name          string          `json:"name"`
-	Description   string          `json:"description"`
-	Rules         targeting.Rules `json:"rules,omitzero"`
-	Enabled       bool            `json:"enabled"`
-	Version       int             `json:"version"`
-	CreatedAt     time.Time       `json:"created_at"`
-	UpdatedAt     time.Time       `json:"updated_at"`
+	ID            string            `json:"id"`
+	EnvironmentID string            `json:"environment_id"`
+	Key           string            `json:"key"`
+	Name          string            `json:"name"`
+	Description   string            `json:"description"`
+	Rules         targeting.Rules   `json:"rules,omitzero"`
+	Rollout       targeting.Rollout `json:"rollout_percent,omitzero"`
+	Enabled       bool              `json:"enabled"`
+	Version       int               `json:"version"`
+	CreatedAt     time.Time         `json:"created_at"`
+	UpdatedAt     time.Time         `json:"updated_at"`
 }
 
 func toFlagResponse(f domain.Flag) flagResponse {
@@ -95,6 +99,7 @@ func toFlagResponse(f domain.Flag) flagResponse {
 		Description:   f.Description,
 		Enabled:       f.Enabled,
 		Rules:         f.Rules,
+		Rollout:       f.Rollout,
 		Version:       f.Version,
 		CreatedAt:     f.CreatedAt,
 		UpdatedAt:     f.UpdatedAt,
@@ -102,9 +107,10 @@ func toFlagResponse(f domain.Flag) flagResponse {
 }
 
 type configurationFlagResponse struct {
-	Key     string          `json:"key"`
-	Rules   targeting.Rules `json:"rules,omitzero"`
-	Enabled bool            `json:"enabled"`
+	Key     string            `json:"key"`
+	Rules   targeting.Rules   `json:"rules,omitzero"`
+	Rollout targeting.Rollout `json:"rollout_percent,omitzero"`
+	Enabled bool              `json:"enabled"`
 }
 
 type configurationResponse struct {
@@ -120,7 +126,7 @@ func toConfigurationResponse(env domain.Environment, version int, flags []domain
 		Flags:       make([]configurationFlagResponse, 0, len(flags)),
 	}
 	for _, f := range flags {
-		resp.Flags = append(resp.Flags, configurationFlagResponse{Key: f.Key, Enabled: f.Enabled, Rules: f.Rules})
+		resp.Flags = append(resp.Flags, configurationFlagResponse{Key: f.Key, Enabled: f.Enabled, Rules: f.Rules, Rollout: f.Rollout})
 	}
 	return resp
 }
@@ -134,12 +140,13 @@ type configurationResetPayload struct {
 // configEventPayload is the JSON shape of one SSE configuration.updated
 // event's data field.
 type configEventPayload struct {
-	Environment string          `json:"environment"`
-	Version     int             `json:"version"`
-	Type        string          `json:"type"`
-	FlagKey     string          `json:"flag_key"`
-	Rules       targeting.Rules `json:"rules,omitzero"`
-	Enabled     bool            `json:"enabled"`
+	Environment string            `json:"environment"`
+	Version     int               `json:"version"`
+	Type        string            `json:"type"`
+	FlagKey     string            `json:"flag_key"`
+	Rules       targeting.Rules   `json:"rules,omitzero"`
+	Rollout     targeting.Rollout `json:"rollout_percent,omitzero"`
+	Enabled     bool              `json:"enabled"`
 }
 
 func toConfigEventPayload(environmentKey string, e domain.ConfigEvent) configEventPayload {
@@ -150,5 +157,6 @@ func toConfigEventPayload(environmentKey string, e domain.ConfigEvent) configEve
 		FlagKey:     e.FlagKey,
 		Enabled:     e.Enabled,
 		Rules:       e.Rules,
+		Rollout:     e.Rollout,
 	}
 }

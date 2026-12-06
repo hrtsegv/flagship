@@ -15,6 +15,7 @@ type Flag struct {
 	Name          string
 	Description   string
 	Rules         targeting.Rules
+	Rollout       targeting.Rollout
 	Enabled       bool
 	Version       int
 	CreatedAt     time.Time
@@ -27,6 +28,7 @@ type FlagPatch struct {
 	Name        *string
 	Description *string
 	Rules       *targeting.Rules
+	Rollout     *targeting.Rollout
 	Enabled     *bool
 }
 
@@ -46,6 +48,9 @@ func (f *Flag) Apply(patch FlagPatch, now time.Time) {
 	}
 	if patch.Rules != nil {
 		f.Rules = *patch.Rules
+	}
+	if patch.Rollout != nil {
+		f.Rollout = *patch.Rollout
 	}
 	f.Version++
 	f.UpdatedAt = now

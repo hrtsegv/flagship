@@ -8,7 +8,7 @@ func TestNewSnapshot_CopiesFlags(t *testing.T) {
 
 	flags[0].Enabled = false // mutating the caller's slice after construction
 
-	enabled, ok := snap.flag("a", nil)
+	enabled, ok := snap.flag("a", "", nil)
 	if !ok || !enabled {
 		t.Errorf("flag(a) = (%v, %v), want (true, true); snapshot must not be affected by later mutation of the input slice", enabled, ok)
 	}
@@ -31,13 +31,13 @@ func TestSnapshot_FlagLookup(t *testing.T) {
 		{Key: "new-search", Enabled: false},
 	})
 
-	if enabled, ok := snap.flag("new-checkout", nil); !ok || !enabled {
+	if enabled, ok := snap.flag("new-checkout", "", nil); !ok || !enabled {
 		t.Errorf("flag(new-checkout) = (%v, %v), want (true, true)", enabled, ok)
 	}
-	if enabled, ok := snap.flag("new-search", nil); !ok || enabled {
+	if enabled, ok := snap.flag("new-search", "", nil); !ok || enabled {
 		t.Errorf("flag(new-search) = (%v, %v), want (false, true)", enabled, ok)
 	}
-	if _, ok := snap.flag("does-not-exist", nil); ok {
+	if _, ok := snap.flag("does-not-exist", "", nil); ok {
 		t.Errorf("flag(does-not-exist) ok = true, want false")
 	}
 }

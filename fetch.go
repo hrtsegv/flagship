@@ -23,9 +23,10 @@ type configurationPayload struct {
 	Version     *int   `json:"version"`
 	Environment string `json:"environment"`
 	Flags       []struct {
-		Key     string          `json:"key"`
-		Rules   targeting.Rules `json:"rules"`
-		Enabled *bool           `json:"enabled"`
+		Key     string            `json:"key"`
+		Rules   targeting.Rules   `json:"rules"`
+		Rollout targeting.Rollout `json:"rollout_percent"`
+		Enabled *bool             `json:"enabled"`
 	} `json:"flags"`
 }
 
@@ -122,7 +123,7 @@ func fetchSnapshot(ctx context.Context, httpClient *http.Client, endpoint, token
 			return nil, fmt.Errorf("flagship: configuration contains duplicate flag key %q", f.Key)
 		}
 		keys[f.Key] = struct{}{}
-		flags = append(flags, Flag{Key: f.Key, Enabled: *f.Enabled, Rules: f.Rules})
+		flags = append(flags, Flag{Key: f.Key, Enabled: *f.Enabled, Rules: f.Rules, Rollout: f.Rollout})
 	}
 
 	return NewSnapshot(payload.Environment, *payload.Version, flags), nil

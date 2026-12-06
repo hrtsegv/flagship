@@ -51,7 +51,7 @@ func TestTargetingSnapshotAndStream(t *testing.T) {
 		return result.ID
 	}
 	id := mutate("POST", "/api/v1/environments/"+env+"/flags",
-		`{"key":"target","name":"Target","rules":[{"attribute":"plan","equals":"pro","enabled":true}]}`, 201)
+		`{"key":"target","name":"Target","rollout_percent":50,"rules":[{"attribute":"plan","equals":"pro","enabled":true}]}`, 201)
 	path := "/api/v1/flags/" + id
 	for _, rule := range []string{
 		`{"attribute":"plan","equals":"pro"}`,
@@ -61,6 +61,9 @@ func TestTargetingSnapshotAndStream(t *testing.T) {
 		`{"attribute":"plan","equals":"pro","enabled":true,"operator":"unknown"}`,
 	} {
 		mutate("PATCH", path, `{"rules":[`+rule+`]}`, 400)
+	}
+	for _, percent := range []string{"-1", "101", "1.5", `"50"`, "false"} {
+		mutate("PATCH", path, `{"rollout_percent":`+percent+`}`, 400)
 	}
 	snap, err := flagship.FetchSnapshotWithToken(ctx, server.Client(), server.URL, env, token)
 	if err != nil {
@@ -74,6 +77,10 @@ func TestTargetingSnapshotAndStream(t *testing.T) {
 	if client.Bool("target", true) || !client.BoolWithAttributes("target", false, pro) ||
 		!client.BoolWithAttributes("missing", true, pro) {
 		t.Fatal("snapshot evaluation lost targeted, default, or fallback value")
+	}
+	if !client.BoolForSubject("target", false, "bob", nil) || client.BoolForSubject("target", true, "alice", nil) ||
+		!client.BoolForSubject("target", false, "alice", pro) || !client.BoolForSubject("missing", true, "bob", nil) {
+		t.Fatal("snapshot lost rollout, rule precedence, or caller fallback")
 	}
 	done := make(chan error, 1)
 	go func() {
@@ -95,9 +102,41 @@ func TestTargetingSnapshotAndStream(t *testing.T) {
 		case <-time.After(time.Millisecond):
 		}
 	}
-	if fetches.Load() != 1 {
-		t.Fatalf("snapshot fetches = %d, expected both updates over SSE", fetches.Load())
+	if !client.BoolForSubject("target", false, "bob", nil) {
+		t.Fatal("rules-only patch cleared rollout")
 	}
+	waitForSubject := func(subject string, want bool) {
+		t.Helper()
+		for client.BoolForSubject("target", !want, subject, nil) != want {
+			select {
+			case err := <-done:
+				t.Fatalf("sync stopped before rollout change: %v", err)
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	mutate("PATCH", path, `{"enabled":true,"rollout_percent":0}`, 200)
+	waitForSubject("bob", false)
+	if !client.BoolForSubject("target", false, "", nil) || !client.BoolForSubject("target", false, "alice", pro) {
+		t.Fatal("zero percent rollout overrode anonymous default or explicit rule")
+	}
+	mutate("PATCH", path, `{"rollout_percent":50}`, 200)
+	waitForSubject("bob", true)
+	if fetches.Load() != 1 {
+		t.Fatalf("snapshot fetches = %d, expected updates over SSE", fetches.Load())
+	}
+	fresh, err := flagship.FetchSnapshotWithToken(ctx, server.Client(), server.URL, env, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrapped := flagship.NewClient(fresh)
+	for _, subject := range []string{"alice", "bob", ""} {
+		if got, want := client.BoolForSubject("target", false, subject, nil), bootstrapped.BoolForSubject("target", false, subject, nil); got != want {
+			t.Fatalf("subject %q: stream = %t, fresh snapshot = %t", subject, got, want)
+		}
+	}
+	mutate("PATCH", path, `{"rollout_percent":null}`, 200)
+	waitForSubject("alice", true)
 	cancel()
 	<-done
 }

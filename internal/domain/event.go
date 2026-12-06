@@ -25,5 +25,18 @@ type ConfigEvent struct {
 	Type          ConfigEventType
 	FlagKey       string
 	Rules         targeting.Rules
+	Rollout       targeting.Rollout
 	Enabled       bool // meaningful for created/updated events only
+}
+
+// ConfigEvent captures the flag's evaluation settings for a mutation.
+// Its repository assigns the environment configuration version.
+func (f Flag) ConfigEvent(kind ConfigEventType) ConfigEvent {
+	event := ConfigEvent{EnvironmentID: f.EnvironmentID, FlagKey: f.Key, Type: kind}
+	if kind != ConfigEventFlagDeleted {
+		event.Enabled = f.Enabled
+		event.Rules = f.Rules
+		event.Rollout = f.Rollout
+	}
+	return event
 }

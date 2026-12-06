@@ -60,11 +60,17 @@ func (c *Client) Bool(key string, defaultValue bool) bool {
 
 // BoolWithAttributes evaluates ordered string targeting rules using a local snapshot.
 func (c *Client) BoolWithAttributes(key string, defaultValue bool, attributes map[string]string) bool {
+	return c.BoolForSubject(key, defaultValue, "", attributes)
+}
+
+// BoolForSubject evaluates ordered rules, then a rollout for a nonempty subject ID,
+// then the configured default. The subject ID and attributes stay local.
+func (c *Client) BoolForSubject(key string, defaultValue bool, subjectID string, attributes map[string]string) bool {
 	snapshot := c.snapshot.Load()
 	if snapshot == nil {
 		return defaultValue
 	}
-	if enabled, ok := snapshot.flag(key, attributes); ok {
+	if enabled, ok := snapshot.flag(key, subjectID, attributes); ok {
 		return enabled
 	}
 	return defaultValue

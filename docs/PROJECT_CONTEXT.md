@@ -128,6 +128,15 @@ empty arrays. Create and update events carry the complete new rule set,
 including on metadata-only patches. An omitted rules field in a snapshot or
 event means an empty list. See [Targeting rules](../README.md#targeting-rules).
 
+Migration 0004 stores the optional whole-number `rollout_percent` in both
+`flags` and `config_events`. Existing flags and retained events have SQL NULL.
+Create and update events carry the complete current settings. An omitted or
+null percentage clears bucketing when applying an event. In a management patch,
+omission preserves the setting and null clears it. The Go SDK resolves
+attribute rules before bucketing a nonempty subject ID, and uses the configured
+default for anonymous subjects. [Percentage rollouts](../README.md#percentage-rollouts)
+defines the hash inputs and stable bucket contract.
+
 ## HTTP and wire contract
 
 Routes are registered explicitly with method-aware `http.ServeMux` patterns in
@@ -284,8 +293,6 @@ Checks are formatting, vet, lint, build, tests, and race tests.
   SIGINT/SIGTERM cancels request contexts, including SSE, and initiates bounded
   shutdown before the database pool closes. Header/read/write/idle timeouts are
   5/15/30/60 seconds. SSE renews its 30-second write deadline per frame.
-- Percentage rollouts and release operations remain roadmap
-  work; consult the README for the current list before assuming they exist.
 - `UpdateSnapshot` rejects a different environment once the client is configured.
   `ApplyEvent` checks the environment before the version, and rejects unsupported
   next-version mutation types or blank flag keys with `ErrInvalidEvent`.

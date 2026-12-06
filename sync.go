@@ -262,6 +262,7 @@ func connectAndStream(ctx context.Context, client *Client, cfg SyncConfig, strea
 // the SDK understands it, independent of the control plane's implementation.
 type configEventPayload struct {
 	Rules       json.RawMessage `json:"rules"`
+	Rollout     json.RawMessage `json:"rollout_percent"`
 	Environment string          `json:"environment"`
 	Version     *int            `json:"version"`
 	Type        string          `json:"type"`
@@ -282,6 +283,11 @@ func (p configEventPayload) mutation() (ConfigEvent, error) {
 	}
 	if len(p.Rules) > 0 {
 		if err := json.Unmarshal(p.Rules, &event.Rules); err != nil {
+			return ConfigEvent{}, ErrInvalidEvent
+		}
+	}
+	if len(p.Rollout) > 0 {
+		if err := json.Unmarshal(p.Rollout, &event.Rollout); err != nil {
 			return ConfigEvent{}, ErrInvalidEvent
 		}
 	}

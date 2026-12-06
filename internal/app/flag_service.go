@@ -28,6 +28,7 @@ type CreateFlagInput struct {
 	Name        string
 	Description string
 	Rules       targeting.Rules
+	Rollout     targeting.Rollout
 	Enabled     bool
 }
 
@@ -57,6 +58,7 @@ func (s *FlagService) Create(ctx context.Context, environmentID string, input Cr
 		Description:   strings.TrimSpace(input.Description),
 		Enabled:       input.Enabled,
 		Rules:         input.Rules,
+		Rollout:       input.Rollout,
 		Version:       1,
 		CreatedAt:     now,
 		UpdatedAt:     now,

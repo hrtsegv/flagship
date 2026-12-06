@@ -10,6 +10,7 @@ import (
 
 	"github.com/hrtsegv/flagship/internal/app"
 	"github.com/hrtsegv/flagship/internal/domain"
+	"github.com/hrtsegv/flagship/targeting"
 )
 
 // streamHeartbeatInterval is comfortably longer than any request this
@@ -41,6 +42,7 @@ func (h *flagHandler) create(w http.ResponseWriter, r *http.Request) {
 		Description: req.Description,
 		Enabled:     req.Enabled,
 		Rules:       req.Rules,
+		Rollout:     req.Rollout,
 	})
 	if err != nil {
 		writeError(w, err)
@@ -260,11 +262,21 @@ func (h *flagHandler) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var rollout *targeting.Rollout
+	if req.Rollout != nil {
+		var value targeting.Rollout
+		if err := json.Unmarshal(req.Rollout, &value); err != nil {
+			writeErrorResponse(w, http.StatusBadRequest, "invalid_request_body", err.Error())
+			return
+		}
+		rollout = &value
+	}
 	flag, err := h.svc.Update(r.Context(), flagID, domain.FlagPatch{
 		Name:        req.Name,
 		Description: req.Description,
 		Enabled:     req.Enabled,
 		Rules:       req.Rules,
+		Rollout:     rollout,
 	})
 	if err != nil {
 		writeError(w, err)

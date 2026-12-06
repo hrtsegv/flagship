@@ -31,16 +31,14 @@ Ordered attribute targeting is implemented in the management API, PostgreSQL,
 snapshot and SSE payloads, and local SDK evaluation. Tests cover rule
 precedence, missing attributes, rule replacement, and durable replay.
 
+Percentage rollouts use a documented SHA-256 bucket and a stable subject ID.
+Fixed vectors cover environment and flag scope, UTF-8 identifiers, and
+monotonic assignment across all whole percentages. API/SDK tests compare
+streamed updates with a fresh snapshot and exercise rule precedence,
+anonymous defaults, and clearing a rollout. PostgreSQL tests verify the
+distinction between unset and 0% through restart and historical replay.
+
 ## Remaining implementation gaps
-
-### Percentage rollouts
-
-Percentage rollouts need a documented
-stable hash/bucket contract and a caller-supplied subject identifier.
-
-Acceptance: snapshot and event evaluation agree; all evaluation stays local;
-attribute/fallback edge cases, 0%/100% boundaries, stable assignments across
-processes, and increasing rollout percentages have deterministic tests.
 
 ### Durable audit history and rollback
 
@@ -50,7 +48,7 @@ deleted flags, or arbitrary historical configurations.
 
 Add durable history separate from replay retention, recorded atomically with
 each mutation. Capture the state needed to inspect and undo a change, including
-future rules/rollouts. Rollback must create a new mutation and version.
+targeting rules and rollout percentages. Rollback must create a new mutation and version.
 
 Acceptance: history survives replay trimming and restart; create/update/delete
 and rollback are attributed and inspectable; failures cannot leave orphan

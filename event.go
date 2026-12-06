@@ -23,5 +23,6 @@ type ConfigEvent struct {
 	Type        ConfigEventType
 	FlagKey     string
 	Rules       targeting.Rules
+	Rollout     targeting.Rollout
 	Enabled     bool // meaningful for EventFlagCreated/EventFlagUpdated only
 }

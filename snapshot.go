@@ -11,6 +11,7 @@ import (
 type Flag struct {
 	Key     string
 	Rules   targeting.Rules
+	Rollout targeting.Rollout
 	Enabled bool
 }
 
@@ -45,9 +46,12 @@ func (s *Snapshot) Version() int {
 	return s.version
 }
 
-func (s *Snapshot) flag(key string, attributes map[string]string) (enabled, ok bool) {
+func (s *Snapshot) flag(key, subjectID string, attributes map[string]string) (enabled, ok bool) {
 	f, ok := s.flags[key]
-	return f.Rules.Evaluate(attributes, f.Enabled), ok
+	if result, matched := f.Rules.Match(attributes); matched {
+		return result, true
+	}
+	return f.Rollout.Evaluate(s.environment, key, subjectID, f.Enabled), ok
 }
 
 // nextSnapshot returns a new Snapshot reflecting e applied on top of s: a
@@ -61,7 +65,7 @@ func (s *Snapshot) nextSnapshot(e ConfigEvent) *Snapshot {
 
 	switch e.Type {
 	case EventFlagCreated, EventFlagUpdated:
-		flags[e.FlagKey] = Flag{Key: e.FlagKey, Enabled: e.Enabled, Rules: e.Rules}
+		flags[e.FlagKey] = Flag{Key: e.FlagKey, Enabled: e.Enabled, Rules: e.Rules, Rollout: e.Rollout}
 	case EventFlagDeleted:
 		delete(flags, e.FlagKey)
 	}

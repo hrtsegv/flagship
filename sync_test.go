@@ -586,6 +586,7 @@ func TestSync_RecoversFromGapWithoutReconnecting(t *testing.T) {
 func TestSync_InvalidMutationRecoversSnapshotOnSameStream(t *testing.T) {
 	for _, payload := range []string{
 		`{"environment":"production","version":2,"type":"flag_updated","flag_key":"a","enabled":false,"rules":[{"attribute":"plan","equals":"pro"}]}`,
+		`{"environment":"production","version":2,"type":"flag_updated","flag_key":"a","enabled":true,"rollout_percent":-1}`,
 		`{"environment":"production","version":2,"type":"unknown","flag_key":"a","enabled":false}`,
 		`{"environment":"production","type":"flag_updated","flag_key":"a","enabled":false}`,
 		`{"environment":"production","version":2,"type":"flag_updated","flag_key":"a"}`,
