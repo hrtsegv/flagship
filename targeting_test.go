@@ -3,6 +3,7 @@ package flagship_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -138,5 +139,7 @@ func TestTargetingSnapshotAndStream(t *testing.T) {
 	mutate("PATCH", path, `{"rollout_percent":null}`, 200)
 	waitForSubject("alice", true)
 	cancel()
-	<-done
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Sync() after cancellation = %v, want context.Canceled", err)
+	}
 }

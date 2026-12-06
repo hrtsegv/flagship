@@ -131,8 +131,11 @@ func serve(ctx context.Context, listener net.Listener, handler http.Handler, shu
 	defer cancel()
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		_ = server.Close()
-		<-done
-		return fmt.Errorf("shutting down HTTP server: %w", err)
+		shutdownErr := fmt.Errorf("shutting down HTTP server: %w", err)
+		if serveErr := <-done; serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			return errors.Join(shutdownErr, fmt.Errorf("serving HTTP: %w", serveErr))
+		}
+		return shutdownErr
 	}
 	if err := <-done; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("serving HTTP: %w", err)

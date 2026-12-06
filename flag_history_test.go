@@ -3,6 +3,7 @@ package flagship_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -87,5 +88,7 @@ func TestRollbackReachesConnectedSDK(t *testing.T) {
 		t.Fatalf("unexpected audit history: %+v", history)
 	}
 	cancel()
-	<-done
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Sync() after cancellation = %v, want context.Canceled", err)
+	}
 }
