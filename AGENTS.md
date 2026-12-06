@@ -50,7 +50,7 @@ and entity rules in `domain`. SDK production code stays independent of
   flag state. Per-flag versions and environment configuration versions are
   separate counters.
 - Every successful flag create, update, or delete increments the environment
-  configuration version and records its event atomically. Even an empty or
+  configuration version and records its event and audit entry atomically. Even an empty or
   metadata-only patch increments versions and emits an update event.
 - `ApplyEvent` applies only the next version. Stale/duplicate events for the
   same environment are no-ops; a missing snapshot or a forward gap requires a
@@ -84,8 +84,7 @@ starting a local database.
 
 PostgreSQL tests skip unless `FLAGSHIP_TEST_DATABASE_URL` is set. Use a
 dedicated disposable test database: `internal/postgres/testutil_test.go`
-truncates `projects`, `environments`, `flags`, `config_events`, and `sdk_tokens` before each
-test. Do not parallelize tests sharing that database. CI uses PostgreSQL 16
+truncates the application tables, including flag history, before each test. Do not parallelize tests sharing that database. CI uses PostgreSQL 16
 and runs build, normal tests, and race tests, plus formatting/vet/lint checks.
 
 Use focused tests for the affected packages, then the broader checks warranted

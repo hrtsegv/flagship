@@ -9,17 +9,17 @@ import (
 // Flag is a boolean, named runtime decision that belongs to exactly one
 // environment. It is uniquely identified by EnvironmentID + Key.
 type Flag struct {
-	ID            string
-	EnvironmentID string
-	Key           string
-	Name          string
-	Description   string
-	Rules         targeting.Rules
-	Rollout       targeting.Rollout
-	Enabled       bool
-	Version       int
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID            string            `json:"id"`
+	EnvironmentID string            `json:"environment_id"`
+	Key           string            `json:"key"`
+	Name          string            `json:"name"`
+	Description   string            `json:"description"`
+	Rules         targeting.Rules   `json:"rules"`
+	Rollout       targeting.Rollout `json:"rollout_percent"`
+	Enabled       bool              `json:"enabled"`
+	Version       int               `json:"version"`
+	CreatedAt     time.Time         `json:"created_at"`
+	UpdatedAt     time.Time         `json:"updated_at"`
 }
 
 // FlagPatch describes an update to a subset of a flag's mutable fields.

@@ -40,6 +40,8 @@ type FlagRepository interface {
 	GetByID(ctx context.Context, id string) (domain.Flag, error)
 	Update(ctx context.Context, id string, patch domain.FlagPatch) (domain.Flag, error)
 	Delete(ctx context.Context, id string) error
+	History(ctx context.Context, id string, beforeVersion, limit int) ([]domain.FlagChange, error)
+	Rollback(ctx context.Context, id string, configVersion int) (domain.FlagChange, error)
 	Snapshot(ctx context.Context, environmentID string) (version int, flags []domain.Flag, err error)
 	// On error no subscription is registered. An unavailable replay with a
 	// nil error still provides a live subscription for snapshot recovery.

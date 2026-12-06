@@ -9,4 +9,5 @@ var (
 	ErrNotFound     = errors.New("resource not found")
 	ErrDuplicateKey = errors.New("key already exists")
 	ErrValidation   = errors.New("validation failed")
+	ErrFlagAbsent   = errors.New("flag is already absent")
 )

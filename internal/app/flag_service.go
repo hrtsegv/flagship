@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -101,6 +102,19 @@ func (s *FlagService) Update(ctx context.Context, flagID string, patch domain.Fl
 // Delete removes the flag with the given ID.
 func (s *FlagService) Delete(ctx context.Context, flagID string) error {
 	return s.flags.Delete(ctx, flagID)
+}
+
+// History returns up to 50 changes, newest first. Zero starts at the latest.
+func (s *FlagService) History(ctx context.Context, flagID string, beforeVersion int) ([]domain.FlagChange, error) {
+	return s.flags.History(ctx, flagID, beforeVersion, 50)
+}
+
+// Rollback restores the state immediately before the selected change.
+func (s *FlagService) Rollback(ctx context.Context, flagID string, configVersion int) (domain.FlagChange, error) {
+	if configVersion <= 0 {
+		return domain.FlagChange{}, fmt.Errorf("%w: config_version must be a positive integer", domain.ErrValidation)
+	}
+	return s.flags.Rollback(ctx, flagID, configVersion)
 }
 
 // StreamSubscription is what FlagService.Stream returns: the events

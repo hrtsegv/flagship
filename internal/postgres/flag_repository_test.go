@@ -380,6 +380,16 @@ func TestFlagRepository_SubscribeFrom_TrimmedHistoryIsNotReplayable(t *testing.T
 		t.Fatalf("got %d events starting at version %d, want %d starting at version 2",
 			len(events), events[0].Version, maxRetainedEventsPerEnvironment)
 	}
+
+	repo = NewFlagRepository(repo.pool)
+	changes, err := repo.History(ctx, "1", 2, 50)
+	if err != nil || len(changes) != 1 || changes[0].ConfigVersion != 1 || changes[0].Before != nil || changes[0].After == nil {
+		t.Fatalf("trimmed create in durable history = %+v, %v", changes, err)
+	}
+	rolledBack, err := repo.Rollback(ctx, "1", 1)
+	if err != nil || rolledBack.ConfigVersion != maxRetainedEventsPerEnvironment+2 || rolledBack.After != nil {
+		t.Fatalf("rollback after replay trim = %+v, %v", rolledBack, err)
+	}
 }
 
 func TestFlagRepository_SubscribeFrom_DeliversLiveEvents(t *testing.T) {

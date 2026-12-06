@@ -124,7 +124,7 @@ evaluation, plus the client-side half of the versioned sync protocol:
 - Sync retries timed-out snapshot requests, stream connections, and stalled
   streams while local reads continue using the last valid snapshot.
 
-**Still to build:** audit history, rollback, and a dashboard. See [Roadmap](#roadmap). Multi-instance control-plane operation
+**Still to build:** dashboard, management lifecycle, and release readiness. See [Roadmap](#roadmap). Multi-instance control-plane operation
 is outside the [project scope](#project-goal-and-scope).
 
 ## Quick start
@@ -290,6 +290,29 @@ A matching targeting rule wins. Otherwise, a configured rollout returns true for
 The API accepts integers from 0 through 100. On a patch, omit `rollout_percent` to preserve the setting or send `null` to clear it. A configured 0% disables participation even when the flag default is true. At 100%, every identified subject participates unless a targeting rule overrides it.
 
 **Bucket calculation.** Hash the ASCII prefix `flagship.rollout.v1` followed by a NUL byte with SHA-256, then feed the environment key, flag key, and subject ID into the same hash in that order. Encode each string as its eight-byte unsigned big-endian byte length followed by its UTF-8 bytes, without normalization. Interpret the first eight digest bytes as an unsigned big-endian integer and take its remainder modulo 100. For environment `production` and flag `target`, subject `bob` is in bucket 27 and starts participating at 28%.
+
+## Flag history and rollback
+
+Use the operator credential to read a flag's history, including after deletion. Keep the flag ID to look up its history if it is deleted.
+
+```bash
+curl -sS -H "Authorization: Bearer $FLAGSHIP_ADMIN_TOKEN" \
+  "http://localhost:8080/api/v1/flags/$FLAG_ID/history"
+```
+
+The endpoint returns up to 50 entries in descending configuration version order. To read the next page, append `?before_version=<last config_version>`. An empty array means there are no entries for that flag and cursor. Each entry records its `config_version`, operation, actor, timestamp, and the full flag state before and after. A null state indicates the flag was absent. Admin API changes are attributed to `operator`, the shared administrator identity. History starts with the first change recorded after migration 0005.
+
+To restore the state immediately before a change, send its environment configuration version from the history response.
+
+```bash
+curl -sS -X POST \
+  -H "Authorization: Bearer $FLAGSHIP_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"config_version":12}' \
+  "http://localhost:8080/api/v1/flags/$FLAG_ID/rollback"
+```
+
+Rollback restores the full recorded state, so it also replaces any intervening edits to that flag. Rolling back a creation removes the flag. Rolling back a deletion can restore the original flag ID and key with a new flag version. The API returns 409 if another flag owns that key or the requested removal targets an already absent flag, and 404 if the selected change does not belong to that flag. A successful response contains the new history entry with `operation: "rollback"` and `rollback_of` pointing to the selected change. SDKs receive an ordinary create, update, or delete event at the new configuration version.
 
 ## Access control
 
@@ -478,7 +501,7 @@ Completion checklist, roughly in order:
 - [x] Targeting rules: evaluate against application-supplied attributes such
   as country or plan, with explicit rule ordering and fallback semantics
 - [x] Deterministic percentage rollouts using stable subject identifiers
-- [ ] Durable audit history, separate from the bounded sync event log, and
+- [x] Durable audit history, separate from the bounded sync event log, and
   rollback that creates a new configuration version
 - [ ] Dashboard for managing projects, environments, flags, targeting,
   rollouts, and change history through the authenticated API

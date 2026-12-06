@@ -38,21 +38,13 @@ streamed updates with a fresh snapshot and exercise rule precedence,
 anonymous defaults, and clearing a rollout. PostgreSQL tests verify the
 distinction between unset and 0% through restart and historical replay.
 
+Flag history records attributed before/after state in the same transaction
+as each flag mutation and configuration event. Rollback records a new change
+and publishes an ordinary SDK event. Tests cover history after replay
+trimming and repository restart, restoration of deleted flags, key reuse
+conflicts, forced audit insert failure, and an already connected SDK.
+
 ## Remaining implementation gaps
-
-### Durable audit history and rollback
-
-`config_events` is a bounded replay log of 1,000 events per environment. It has
-no actor identity or full before/after state and cannot reconstruct metadata,
-deleted flags, or arbitrary historical configurations.
-
-Add durable history separate from replay retention, recorded atomically with
-each mutation. Capture the state needed to inspect and undo a change, including
-targeting rules and rollout percentages. Rollback must create a new mutation and version.
-
-Acceptance: history survives replay trimming and restart; create/update/delete
-and rollback are attributed and inspectable; failures cannot leave orphan
-history or partial state; rollback reaches already connected SDKs.
 
 ### Dashboard and management lifecycle
 

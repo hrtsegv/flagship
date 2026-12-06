@@ -105,8 +105,8 @@ startup, before opening the long-lived pool.
 
 In [postgres/flag_repository.go](../internal/postgres/flag_repository.go):
 
-- A mutation, environment version increment, event insert, and history trim
-  share one transaction. Publication occurs after commit.
+- A flag mutation, environment version increment, event insert, replay trim,
+  and audit insert share one transaction. Publication occurs after commit.
 - Updates and deletes lock the flag row with `FOR UPDATE` so read-modify-write
   operations cannot lose increments or record duplicate deletions across
   separate connections/processes.
@@ -136,6 +136,18 @@ omission preserves the setting and null clears it. The Go SDK resolves
 attribute rules before bucketing a nonempty subject ID, and uses the configured
 default for anonymous subjects. [Percentage rollouts](../README.md#percentage-rollouts)
 defines the hash inputs and stable bucket contract.
+
+Migration 0005 creates the append-only flag history table. It is keyed by
+environment and configuration version, with a separate index on flag ID and
+version so records remain accessible after deletion or key reuse. Entries
+store full before/after flag states and the actor from the authenticated
+request context. Audit retention is independent of SDK replay retention.
+The migration starts recording on the next mutation, capturing the before
+state even for flags created before the migration. Rollback restores a
+selected record's before state with a new configuration version and a new
+flag version when writing a flag. The emitted event type follows the actual
+transition. A rollback records its source version in history. See
+[Flag history and rollback](../README.md#flag-history-and-rollback).
 
 ## HTTP and wire contract
 
@@ -171,6 +183,8 @@ flushes and deadlines. See the [operator guide](../README.md#observability).
 | GET | `/flags/{flagID}` | Get a flag |
 | PATCH | `/flags/{flagID}` | Update name, description, and/or enabled |
 | DELETE | `/flags/{flagID}` | Delete a flag; success returns 204 |
+| GET | `/flags/{flagID}/history` | List durable changes with a `before_version` cursor (admin) |
+| POST | `/flags/{flagID}/rollback` | Restore the before state of a selected change (admin) |
 | GET | `/environments/{environmentID}/configuration` | Authoritative full configuration |
 | GET | `/environments/{environmentID}/stream` | Replay and live SSE |
 | POST, GET | `/environments/{environmentID}/sdk-tokens` | Issue a credential or list its metadata (admin) |
@@ -181,7 +195,7 @@ Flag patches use pointer fields so an omitted field differs from an explicit
 `false` or empty string. Keys cannot be changed by the patch API.
 
 [respond.go](../internal/httpapi/respond.go) maps wrapped domain errors using
-`errors.Is`: not found -> 404, duplicate key -> 409, validation -> 400, other
+`errors.Is`: not found -> 404, duplicate key or rollback of an already absent flag -> 409, validation -> 400, other
 errors -> 500. Handler-generated JSON errors use
 `{"error":{"code":"...","message":"..."}}`; malformed JSON also returns 400.
 Mutation bodies must be one JSON object with known fields. The shared decoder

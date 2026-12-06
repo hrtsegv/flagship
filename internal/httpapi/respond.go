@@ -44,6 +44,8 @@ func writeError(w http.ResponseWriter, err error) {
 		writeErrorResponse(w, http.StatusNotFound, "resource_not_found", "The requested resource was not found.")
 	case errors.Is(err, domain.ErrDuplicateKey):
 		writeErrorResponse(w, http.StatusConflict, "duplicate_key", "A resource with this key already exists.")
+	case errors.Is(err, domain.ErrFlagAbsent):
+		writeErrorResponse(w, http.StatusConflict, "flag_absent", "The flag is already absent.")
 	case errors.Is(err, domain.ErrValidation):
 		writeErrorResponse(w, http.StatusBadRequest, "validation_error", err.Error())
 	default:

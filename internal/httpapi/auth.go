@@ -44,6 +44,9 @@ func requireAuth(auth *app.AuthService, access routeAccess, next http.HandlerFun
 			writeAuthError(w, token, err)
 			return
 		}
+		if access == adminAccess {
+			r = r.WithContext(domain.WithOperator(r.Context()))
+		}
 		next(w, r)
 	}
 }

@@ -53,6 +53,8 @@ func NewServer(projects *app.ProjectService, environments *app.EnvironmentServic
 	admin("GET /api/v1/flags/{flagID}", fh.get)
 	admin("PATCH /api/v1/flags/{flagID}", fh.update)
 	admin("DELETE /api/v1/flags/{flagID}", fh.delete)
+	admin("GET /api/v1/flags/{flagID}/history", fh.history)
+	admin("POST /api/v1/flags/{flagID}/rollback", fh.rollback)
 
 	admin("POST /api/v1/environments/{environmentID}/sdk-tokens", th.create)
 	admin("GET /api/v1/environments/{environmentID}/sdk-tokens", th.list)

@@ -29,8 +29,9 @@ const subscriberBufferSize = 16
 type FlagRepository struct {
 	mu             sync.RWMutex
 	byID           map[string]domain.Flag
-	keys           map[string]struct{}                             // "environmentID\x00key" -> exists
-	configVersions map[string]int                                  // environmentID -> configuration version
+	keys           map[string]struct{} // "environmentID\x00key" -> exists
+	configVersions map[string]int      // environmentID -> configuration version
+	history        map[string][]domain.FlagChange
 	events         map[string][]domain.ConfigEvent                 // environmentID -> ordered event history
 	subscribers    map[string]map[chan domain.ConfigEvent]struct{} // environmentID -> live subscribers
 	overflows      atomic.Uint64
@@ -45,6 +46,7 @@ func NewFlagRepository() *FlagRepository {
 		byID:           make(map[string]domain.Flag),
 		keys:           make(map[string]struct{}),
 		configVersions: make(map[string]int),
+		history:        make(map[string][]domain.FlagChange),
 		events:         make(map[string][]domain.ConfigEvent),
 		subscribers:    make(map[string]map[chan domain.ConfigEvent]struct{}),
 	}
@@ -54,17 +56,24 @@ func flagKeyIndex(environmentID, key string) string {
 	return environmentID + "\x00" + key
 }
 
-// recordEvent increments environmentID's configuration version, appends
+// recordChange increments environmentID's configuration version, appends
 // the matching event (trimming the oldest history past the retention
 // cap), and publishes it to any live subscribers. The caller must hold
 // r.mu for writing: bumping the version, recording what changed at that
 // version, and notifying subscribers are deliberately one indivisible
 // step, so no observer can ever see a version whose event is missing (or
 // vice versa). A subscriber receives each event or is disconnected on overflow.
-func (r *FlagRepository) recordEvent(event domain.ConfigEvent) {
+func (r *FlagRepository) recordChange(change domain.FlagChange) domain.FlagChange {
+	event := change.ConfigEvent()
 	environmentID := event.EnvironmentID
 	r.configVersions[environmentID]++
 	event.Version = r.configVersions[environmentID]
+	change.ConfigVersion = event.Version
+	flag := change.After
+	if flag == nil {
+		flag = change.Before
+	}
+	r.history[flag.ID] = append(r.history[flag.ID], change)
 
 	events := append(r.events[environmentID], event)
 	if len(events) > maxRetainedEventsPerEnvironment {
@@ -84,6 +93,7 @@ func (r *FlagRepository) recordEvent(event domain.ConfigEvent) {
 	if len(r.subscribers[environmentID]) == 0 {
 		delete(r.subscribers, environmentID)
 	}
+	return change
 }
 
 // Create stores flag, rejecting it with domain.ErrDuplicateKey if a flag
@@ -99,7 +109,7 @@ func (r *FlagRepository) Create(ctx context.Context, flag domain.Flag) (domain.F
 
 	r.byID[flag.ID] = flag
 	r.keys[index] = struct{}{}
-	r.recordEvent(flag.ConfigEvent(domain.ConfigEventFlagCreated))
+	r.recordChange(domain.NewFlagChange(ctx, nil, &flag, nil, flag.CreatedAt))
 	return flag, nil
 }
 
@@ -145,13 +155,14 @@ func (r *FlagRepository) Update(ctx context.Context, id string, patch domain.Fla
 		return domain.Flag{}, fmt.Errorf("%w: flag %q", domain.ErrNotFound, id)
 	}
 
+	before := f
 	f.Apply(patch, time.Now().UTC())
 	r.byID[id] = f
 	// An event is recorded even when the patch touched only fields the SDK
 	// doesn't evaluate (name, description): the version bumped regardless,
 	// and skipping the event would leave SDKs unable to reach that version
 	// without a full snapshot.
-	r.recordEvent(f.ConfigEvent(domain.ConfigEventFlagUpdated))
+	r.recordChange(domain.NewFlagChange(ctx, &before, &f, nil, f.UpdatedAt))
 	return f, nil
 }
 
@@ -170,7 +181,7 @@ func (r *FlagRepository) Delete(ctx context.Context, id string) error {
 
 	delete(r.byID, id)
 	delete(r.keys, flagKeyIndex(f.EnvironmentID, f.Key))
-	r.recordEvent(f.ConfigEvent(domain.ConfigEventFlagDeleted))
+	r.recordChange(domain.NewFlagChange(ctx, &f, nil, nil, time.Now().UTC()))
 	return nil
 }
 

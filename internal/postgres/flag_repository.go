@@ -71,27 +71,14 @@ func (r *FlagRepository) Create(ctx context.Context, flag domain.Flag) (domain.F
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	_, err = tx.Exec(ctx, `
-		INSERT INTO flags (id, environment_id, key, name, description, enabled, version, created_at, updated_at, rules, rollout_percent)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-		flag.ID, flag.EnvironmentID, flag.Key, flag.Name, flag.Description, flag.Enabled, flag.Version, flag.CreatedAt, flag.UpdatedAt, flag.Rules, flag.Rollout.Percent())
-	if err != nil {
-		if isUniqueViolation(err) {
-			return domain.Flag{}, fmt.Errorf("%w: flag key %q", domain.ErrDuplicateKey, flag.Key)
-		}
-		return domain.Flag{}, fmt.Errorf("postgres: create flag: %w", err)
-	}
-
-	event, err := recordMutation(ctx, tx, flag.ConfigEvent(domain.ConfigEventFlagCreated))
-	if err != nil {
+	if err := insertFlag(ctx, tx, flag); err != nil {
 		return domain.Flag{}, err
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return domain.Flag{}, fmt.Errorf("postgres: commit create flag: %w", err)
+	change := domain.NewFlagChange(ctx, nil, &flag, nil, flag.CreatedAt)
+	if _, err := r.commitFlagChange(ctx, tx, change); err != nil {
+		return domain.Flag{}, err
 	}
-
-	r.publishLocked(event)
 	return flag, nil
 }
 
@@ -152,49 +139,22 @@ func (r *FlagRepository) Update(ctx context.Context, id string, patch domain.Fla
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// FOR UPDATE because this is a read-modify-write: the row is read here
-	// and written below off the value read. r.mu already serializes writers
-	// within this process, but that's an in-process lock held for the
-	// channel publish -- it can't order writes issued by another process
-	// against the same database, and without the row lock two of those
-	// could both read version N and both write N+1, losing an increment.
-	f, err := scanFlag(tx.QueryRow(ctx, `
-		SELECT id, environment_id, key, name, description, enabled, version, created_at, updated_at, rules, rollout_percent
-		FROM flags
-		WHERE id = $1
-		FOR UPDATE`, id))
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.Flag{}, fmt.Errorf("%w: flag %q", domain.ErrNotFound, id)
-		}
-		return domain.Flag{}, fmt.Errorf("postgres: get flag for update: %w", err)
-	}
-
-	f.Apply(patch, time.Now().UTC())
-
-	_, err = tx.Exec(ctx, `
-		UPDATE flags
-		SET name = $1, description = $2, enabled = $3, version = $4, updated_at = $5, rules = $7, rollout_percent = $8
-		WHERE id = $6`,
-		f.Name, f.Description, f.Enabled, f.Version, f.UpdatedAt, f.ID, f.Rules, f.Rollout.Percent())
-	if err != nil {
-		return domain.Flag{}, fmt.Errorf("postgres: update flag: %w", err)
-	}
-
-	// An event is recorded even when the patch touched only fields the SDK
-	// doesn't evaluate (name, description): the version bumped regardless,
-	// and skipping the event would leave SDKs unable to reach that version
-	// without a full snapshot.
-	event, err := recordMutation(ctx, tx, f.ConfigEvent(domain.ConfigEventFlagUpdated))
+	before, err := lockFlag(ctx, tx, id)
 	if err != nil {
 		return domain.Flag{}, err
 	}
+	f := before
 
-	if err := tx.Commit(ctx); err != nil {
-		return domain.Flag{}, fmt.Errorf("postgres: commit update flag: %w", err)
+	f.Apply(patch, time.Now().UTC())
+
+	if err := updateFlag(ctx, tx, f); err != nil {
+		return domain.Flag{}, err
 	}
 
-	r.publishLocked(event)
+	change := domain.NewFlagChange(ctx, &before, &f, nil, f.UpdatedAt)
+	if _, err := r.commitFlagChange(ctx, tx, change); err != nil {
+		return domain.Flag{}, err
+	}
 	return f, nil
 }
 
@@ -213,35 +173,17 @@ func (r *FlagRepository) Delete(ctx context.Context, id string) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// FOR UPDATE for the same reason as Update: without it, two concurrent
-	// deletes could both read the row and both proceed, and the second
-	// would record a flag_deleted event (and bump the version) for a flag
-	// that was already gone. With it, the second waits, then sees no row
-	// and reports ErrNotFound.
-	var f domain.Flag
-	err = tx.QueryRow(ctx, `SELECT environment_id, key FROM flags WHERE id = $1 FOR UPDATE`, id).Scan(&f.EnvironmentID, &f.Key)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%w: flag %q", domain.ErrNotFound, id)
-		}
-		return fmt.Errorf("postgres: get flag for delete: %w", err)
-	}
-
-	if _, err := tx.Exec(ctx, `DELETE FROM flags WHERE id = $1`, id); err != nil {
-		return fmt.Errorf("postgres: delete flag: %w", err)
-	}
-
-	event, err := recordMutation(ctx, tx, f.ConfigEvent(domain.ConfigEventFlagDeleted))
+	flag, err := lockFlag(ctx, tx, id)
 	if err != nil {
 		return err
 	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("postgres: commit delete flag: %w", err)
+	if err := deleteFlag(ctx, tx, id); err != nil {
+		return err
 	}
 
-	r.publishLocked(event)
-	return nil
+	change := domain.NewFlagChange(ctx, &flag, nil, nil, time.Now().UTC())
+	_, err = r.commitFlagChange(ctx, tx, change)
+	return err
 }
 
 // Snapshot returns the current configuration version for environmentID
@@ -404,7 +346,7 @@ func (r *FlagRepository) publishLocked(event domain.ConfigEvent) {
 // the matching event, and trims history past the retention cap — all
 // within tx, so a reader can never observe a version whose event is
 // missing (or vice versa).
-func recordMutation(ctx context.Context, tx pgx.Tx, event domain.ConfigEvent) (domain.ConfigEvent, error) {
+func recordMutation(ctx context.Context, tx pgx.Tx, event domain.ConfigEvent, changedAt time.Time) (domain.ConfigEvent, error) {
 	err := tx.QueryRow(ctx, `
 		UPDATE environments SET config_version = config_version + 1
 		WHERE id = $1
@@ -416,7 +358,7 @@ func recordMutation(ctx context.Context, tx pgx.Tx, event domain.ConfigEvent) (d
 	_, err = tx.Exec(ctx, `
 		INSERT INTO config_events (environment_id, version, type, flag_key, enabled, created_at, rules, rollout_percent)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		event.EnvironmentID, event.Version, event.Type, event.FlagKey, event.Enabled, time.Now().UTC(), event.Rules, event.Rollout.Percent())
+		event.EnvironmentID, event.Version, event.Type, event.FlagKey, event.Enabled, changedAt, event.Rules, event.Rollout.Percent())
 	if err != nil {
 		return domain.ConfigEvent{}, fmt.Errorf("postgres: record config event: %w", err)
 	}
@@ -447,4 +389,53 @@ func storedRollout(percent *int) (targeting.Rollout, error) {
 		return targeting.Rollout{}, nil
 	}
 	return targeting.NewRollout(*percent)
+}
+
+func insertFlag(ctx context.Context, tx pgx.Tx, flag domain.Flag) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO flags (id, environment_id, key, name, description, enabled, version, created_at, updated_at, rules, rollout_percent)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+		flag.ID, flag.EnvironmentID, flag.Key, flag.Name, flag.Description, flag.Enabled, flag.Version, flag.CreatedAt, flag.UpdatedAt, flag.Rules, flag.Rollout.Percent())
+	if err != nil {
+		if isUniqueViolation(err) {
+			return fmt.Errorf("%w: flag key %q", domain.ErrDuplicateKey, flag.Key)
+		}
+		return fmt.Errorf("postgres: create flag: %w", err)
+	}
+	return nil
+}
+
+func lockFlag(ctx context.Context, tx pgx.Tx, id string) (domain.Flag, error) {
+	// Lock the row until commit so a competing writer cannot use a stale before state.
+	f, err := scanFlag(tx.QueryRow(ctx, `
+		SELECT id, environment_id, key, name, description, enabled, version, created_at, updated_at, rules, rollout_percent
+		FROM flags
+		WHERE id = $1
+		FOR UPDATE`, id))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.Flag{}, fmt.Errorf("%w: flag %q", domain.ErrNotFound, id)
+		}
+		return domain.Flag{}, fmt.Errorf("postgres: get flag for update: %w", err)
+	}
+	return f, nil
+}
+
+func updateFlag(ctx context.Context, tx pgx.Tx, f domain.Flag) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE flags
+		SET name = $1, description = $2, enabled = $3, version = $4, updated_at = $5, rules = $7, rollout_percent = $8
+		WHERE id = $6`,
+		f.Name, f.Description, f.Enabled, f.Version, f.UpdatedAt, f.ID, f.Rules, f.Rollout.Percent())
+	if err != nil {
+		return fmt.Errorf("postgres: update flag: %w", err)
+	}
+	return nil
+}
+
+func deleteFlag(ctx context.Context, tx pgx.Tx, id string) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM flags WHERE id = $1`, id); err != nil {
+		return fmt.Errorf("postgres: delete flag: %w", err)
+	}
+	return nil
 }
